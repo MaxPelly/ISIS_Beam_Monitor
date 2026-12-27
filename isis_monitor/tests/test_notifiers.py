@@ -151,7 +151,7 @@ async def test_webhook_notifier_retries_with_the_same_id(no_retry_delay, caplog)
 
 async def test_webhook_notifier_retries_for_two_minutes_then_gives_up(no_retry_delay, caplog):
     notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", b"secret")
-    notifier._session = make_status_session(*[503] * 7)
+    notifier._session = make_status_session(*[503] * 7, headers={"Retry-After": "2"})  # as the site asks when busy
 
     await notifier.send(Notification(title="t", text="x"))
 
@@ -340,7 +340,7 @@ async def test_teams_notifier_retries_a_5xx_whose_body_cannot_be_read(no_retry_d
 
 @pytest.mark.parametrize("statuses, headers, delays", [
     ((503, 503, 503), None, [2.0, 4.0]),  # the default RETRY_DELAYS
-    ((429, 200), {"Retry-After": "7"}, [7.0]),  # the server's wait instead
+    ((429, 200), {"Retry-After": "7"}, [7.0]),  # the server's longer wait instead
 ])
 async def test_teams_notifier_waits_between_retries(statuses, headers, delays, no_retry_delay, caplog):
     notifier = TeamsNotifier("http://example.invalid/hook")

@@ -125,8 +125,8 @@ class HTTPNotifier(Notifier):
     """Base for notifiers that POST a JSON payload to a URL.
 
     Rate limiting (429), server errors and network failures are retried
-    after each of RETRY_DELAYS (or the server's Retry-After, capped at
-    MAX_RETRY_AFTER); this notifier's later notifications wait meanwhile,
+    after each of RETRY_DELAYS (or the server's Retry-After if longer, capped
+    at MAX_RETRY_AFTER); this notifier's later notifications wait meanwhile,
     so the delays are kept bounded, and short unless a subclass needs longer.
 
     `session` is shared with other notifiers and closed by its owner;
@@ -172,7 +172,7 @@ class HTTPNotifier(Notifier):
                 logger.error(f"{error}{suffix}")
                 return
             if retry_after is not None:
-                delay = retry_after
+                delay = max(delay, retry_after)
             logger.warning(f"{error}; retrying in {delay:g}s")
             await asyncio.sleep(delay)
 
@@ -302,8 +302,7 @@ class WebhookNotifier(HTTPNotifier):
     receiver can reject forged or replayed requests. Every attempt is signed
     afresh; the payload's `id` stays the same, so a receiver can drop repeats.
 
-    It retries for about 2 minutes, so a push site restart loses nothing (less
-    if the site answers with a shorter Retry-After, as it does when busy).
+    It retries for about 2 minutes, so a push site restart loses nothing.
     """
     RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 7 attempts
     LABEL = "Push webhook"

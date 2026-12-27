@@ -70,11 +70,13 @@ jobs:
         python -m venv "$RUNNER_TEMP/runtime"
         "$RUNNER_TEMP/runtime/bin/pip" install --require-hashes --only-binary :all: -r requirements.txt
         "$RUNNER_TEMP/runtime/bin/pip" install --no-deps --no-build-isolation -e .
+        "$RUNNER_TEMP/runtime/bin/pip" check  # the pins are within pyproject.toml's ranges
         "$RUNNER_TEMP/runtime/bin/isis-monitor" --version
     - name: Install
       run: |
         pip install --require-hashes --only-binary :all: -r requirements-dev.txt
         pip install --no-deps --no-build-isolation -e .
+        pip check
     - name: Lint
       run: ruff check .
     - name: Test
