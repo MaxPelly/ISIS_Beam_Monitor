@@ -1,0 +1,3 @@
+# What the build needs, as in pyproject.toml's [build-system]: the lock files
+# include it because the project is installed with --no-build-isolation.
+setuptools>=68
