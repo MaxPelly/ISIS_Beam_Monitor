@@ -162,7 +162,12 @@ surrounding whitespace, such as the trailing newline, removed). The body is a JS
 object (`"v": 1`) holding the notification's `id`, `title`, `text`,
 `severity`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
 (ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`, the instrument name, `MCR`
-or `Summary`) and `monitor_version`. A retry keeps the same `id`.
+or `Summary`) and `monitor_version`.
+
+If the receiver can't be reached, or answers 429 or 5xx, the notification is retried
+for about 2 minutes, so a push site restart doesn't lose it. A `Retry-After` in the
+answer sets the wait instead: the push site's 503 while its database is busy asks for
+2s, so those retries last about 20s. A retry keeps the same `id` and is signed afresh.
 
 ## Status page
 

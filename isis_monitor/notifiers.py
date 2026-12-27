@@ -127,7 +127,7 @@ class HTTPNotifier(Notifier):
     Rate limiting (429), server errors and network failures are retried
     after each of RETRY_DELAYS (or the server's Retry-After, capped at
     MAX_RETRY_AFTER); this notifier's later notifications wait meanwhile,
-    so this is kept short and bounded.
+    so the delays are kept bounded, and short unless a subclass needs longer.
 
     `session` is shared with other notifiers and closed by its owner;
     without one, the notifier makes and closes its own.
@@ -301,7 +301,11 @@ class WebhookNotifier(HTTPNotifier):
     HMAC-SHA256 of "<timestamp>.<body>" under the shared secret, so the
     receiver can reject forged or replayed requests. Every attempt is signed
     afresh; the payload's `id` stays the same, so a receiver can drop repeats.
+
+    It retries for about 2 minutes, so a push site restart loses nothing (less
+    if the site answers with a shorter Retry-After, as it does when busy).
     """
+    RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 7 attempts
     LABEL = "Push webhook"
 
     def __init__(self, url: str, secret: bytes, timeout: float = 2.0, session: Optional[aiohttp.ClientSession] = None):
