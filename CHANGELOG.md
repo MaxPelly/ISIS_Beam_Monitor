@@ -8,6 +8,12 @@ works with (before 2.1.0, the version its `push_site` submodule pointed at).
 
 ## [Unreleased]
 
+The install step changes: upgrade with `pip install --require-hashes --only-binary :all: -r requirements.txt` and then `pip install --no-deps --no-build-isolation -e .` in the checkout, and restart the daemon. No config change.
+
+- A notification the push site can't take (unreachable or failing) is retried for about 2 minutes, not 6 seconds, so restarting the site doesn't lose it. While the site's database is busy it asks for retries every 2s, which now last about 20 seconds. Teams cards are retried as before.
+- `requirements.txt` and `requirements-dev.txt` are back, as lock files: the exact version and hashes of every dependency, and of the setuptools that builds the monitor. `pyproject.toml` still sets the ranges they're compiled from (see the README). An upgrade needs both install steps whenever `requirements.txt` has changed, since the second no longer installs dependencies.
+- CI also lints and tests with the locked versions, the release workflow lints before it tests, and Dependabot proposes updates to the dependencies and GitHub Actions weekly.
+
 ## [2.1.1] - 2026-10-16
 
 Works with push site 2.0.0 and later (2.0.2 alongside it). No config change: update the checkout and restart the daemon.
