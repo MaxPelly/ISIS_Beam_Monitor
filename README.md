@@ -19,17 +19,44 @@ This is a Python application that monitors the status of the ISIS beam, experime
 
 ## Requirements
 
-Ensure you have Python 3.12+ installed. Install the monitor and its dependencies
-from the checkout, which also installs the `isis-monitor` command:
+Ensure you have Python 3.12+ installed. In a virtual environment, install the
+dependencies and then the monitor from the checkout, which also installs the
+`isis-monitor` command:
 
 ```bash
-pip install -e .
+pip install --require-hashes --only-binary :all: -r requirements.txt
+pip install --no-deps --no-build-isolation -e .
 ```
 
-For development and testing, include the development dependencies:
+The first step installs exactly the versions in `requirements.txt`, refusing a
+download whose hash differs and never running a package's own build code. The second
+adds the monitor itself without fetching anything: `--no-deps` as its dependencies are
+already there, `--no-build-isolation` so that it's built with the setuptools from the
+first step rather than a freshly downloaded one. The hashes, `--only-binary` and
+`--no-deps` follow pip's
+[Secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/) page;
+`--no-build-isolation` is on the
+[pip install](https://pip.pypa.io/en/stable/cli/pip_install/) page. To see what it
+avoids, run the second step without it and with `-v`: pip downloads setuptools.
+
+Try both steps in a throwaway virtual environment first:
 
 ```bash
-pip install -e '.[dev]'
+try=$(mktemp -d) && python3 -m venv "$try"
+"$try/bin/pip" install --require-hashes --only-binary :all: -r requirements.txt
+"$try/bin/pip" install --no-deps --no-build-isolation -e .
+"$try/bin/isis-monitor" --version
+rm -r "$try"
+```
+
+### Development
+
+For development and testing, `requirements-dev.txt` has the same versions plus the
+development tools:
+
+```bash
+pip install --require-hashes --only-binary :all: -r requirements-dev.txt
+pip install --no-deps --no-build-isolation -e .
 ```
 
 Run the tests, optionally with a coverage report (branch coverage, listing uncovered lines):
@@ -38,6 +65,19 @@ Run the tests, optionally with a coverage report (branch coverage, listing uncov
 pytest
 pytest --cov=isis_monitor --cov-branch --cov-report=term-missing
 ```
+
+`pyproject.toml` sets the range of versions allowed, and the two lock files pin one
+version of each within it. After changing the ranges (or `requirements-build.in`, the
+setuptools for the build), regenerate both with [uv](https://docs.astral.sh/uv/), in
+this order, as the second takes its pins from the first:
+
+```bash
+uv pip compile --universal --python-version 3.12 --generate-hashes pyproject.toml requirements-build.in -o requirements.txt
+uv pip compile --universal --python-version 3.12 --generate-hashes --extra dev -c requirements.txt pyproject.toml requirements-build.in -o requirements-dev.txt
+```
+
+Add `--upgrade` to both to move to the latest versions; without it they keep the pins
+they have.
 
 ## Configuration
 
@@ -162,7 +202,14 @@ surrounding whitespace, such as the trailing newline, removed). The body is a JS
 object (`"v": 1`) holding the notification's `id`, `title`, `text`,
 `severity`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
 (ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`, the instrument name, `MCR`
-or `Summary`) and `monitor_version`. A retry keeps the same `id`.
+or `Summary`) and `monitor_version`.
+
+If the receiver can't be reached, or answers 429 or 5xx, the notification is retried
+for about 2 minutes, so a push site restart shorter than that doesn't lose it. A
+longer `Retry-After` in the answer (up to 60s) is waited for. A retry keeps the same
+`id` and is signed afresh. Later notifications queue behind it (100 at most), and one
+that has waited over 10 minutes is dropped with a warning in the log, rather than
+reaching phones as if new.
 
 ## Status page
 
@@ -243,7 +290,9 @@ checkout as the user the daemon should run as:
 
 1. Install the code and the config:
    ```bash
-   python3 -m venv .venv && .venv/bin/pip install -e .
+   python3 -m venv .venv
+   .venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
+   .venv/bin/pip install --no-deps --no-build-isolation -e .
    sudo install -d -m 700 -o "$USER" -g "$USER" /etc/isis-beam-monitor
    install -m 600 config.ini.example /etc/isis-beam-monitor/config.ini
    ```
@@ -275,6 +324,18 @@ checkout as the user the daemon should run as:
    sudo systemctl status isis-beam-monitor.service
    ```
 
+To upgrade, update the checkout, always run both `pip install` steps again (the second
+alone succeeds even if the dependencies are out of date, which `pip check` reports) and
+restart the daemon:
+
+```bash
+git pull
+.venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
+.venv/bin/pip install --no-deps --no-build-isolation -e .
+.venv/bin/pip check
+sudo systemctl restart isis-beam-monitor
+```
+
 The commands (`status`, `config`, `stop`) find the daemon through the paths in that
 config, so they work only while it runs under systemd, which creates
 `/run/isis-beam-monitor`.
@@ -295,4 +356,4 @@ Versions follow [Semantic Versioning](https://semver.org/) and are set in `isis_
 1. Move the `[Unreleased]` entries in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section, noting the push site version it works with, and set `__version__` to `X.Y.Z`.
 2. Commit on the release branch, then tag and push both: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin HEAD vX.Y.Z`.
 
-The release workflow checks the tag matches `__version__`, runs the tests and publishes a GitHub release with that section's notes.
+The release workflow checks the tag matches `__version__`, runs the linter and the tests, and publishes a GitHub release with that section's notes.

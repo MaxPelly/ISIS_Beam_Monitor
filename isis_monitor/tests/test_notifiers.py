@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+from aiohttp import web
 
 from isis_monitor import __version__
 from isis_monitor.messages import Notification, Severity
@@ -146,6 +147,92 @@ async def test_webhook_notifier_retries_with_the_same_id(no_retry_delay, caplog)
     assert len(ids) == 2 and ids[0] == ids[1]
     assert "Push webhook returned HTTP 503" in caplog.text
     no_retry_delay.assert_awaited_once_with(WebhookNotifier.RETRY_DELAYS[0])
+
+
+async def test_webhook_notifier_retries_for_two_minutes_then_gives_up(no_retry_delay, caplog):
+    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", b"secret")
+    notifier._session = make_status_session(*[503] * 7, headers={"Retry-After": "2"})  # as the site asks when busy
+
+    await notifier.send(Notification(title="t", text="x"))
+
+    delays = [c.args[0] for c in no_retry_delay.await_args_list]
+    assert delays == [2.0, 4.0, 8.0, 16.0, 30.0, 60.0] and sum(delays) == 120
+    assert "(after 7 attempts)" in caplog.text
+
+
+async def test_webhook_notifier_outlasts_a_push_site_restart(tmp_path, no_retry_delay):
+    """The site's socket is missing for 4 attempts, then the site is busy
+    once, then takes the notification: once, under the same id, each request
+    signed at the time it's sent."""
+    path, now, requests = str(tmp_path / "ingest.sock"), 1_000_000, []
+
+    async def ingest(request):
+        body, timestamp = await request.read(), request.headers["X-Timestamp"]
+        expected = hmac.new(b"secret", timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+        assert request.headers["X-Signature"] == expected
+        requests.append((int(timestamp), json.loads(body)["id"]))
+        return web.Response(status=503 if len(requests) == 1 else 204)
+
+    app = web.Application()
+    app.router.add_post("/ingest", ingest)
+    runner = web.AppRunner(app)
+    await runner.setup()
+
+    async def wait(delay):
+        nonlocal now
+        now += delay
+        if delay == 16:  # after the 4th attempt
+            await web.UnixSite(runner, path).start()
+
+    no_retry_delay.side_effect = wait
+    try:
+        async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path)) as session:
+            notifier = WebhookNotifier("http://localhost/ingest", b"secret", session=session)
+            with patch("isis_monitor.notifiers.time", MagicMock(time=lambda: now)):
+                notifier.queue(Notification(title="t", text="x"))
+                assert await notifier.flush(5)
+            await notifier.close()
+    finally:
+        await runner.cleanup()
+
+    assert [timestamp for timestamp, _ in requests] == [1_000_030, 1_000_060]
+    assert requests[0][1] == requests[1][1]
+
+
+async def test_webhook_notifier_drops_what_has_waited_too_long(caplog):
+    """After a long outage, stale notifications are dropped and newer ones sent."""
+    assert WebhookNotifier.MAX_WAIT == 600 and TeamsNotifier.MAX_WAIT is None
+    notifier, sent, release = WebhookNotifier("http://x/ingest", b"secret"), [], asyncio.Event()
+
+    async def send(notification, route):
+        sent.append(notification.title)
+        await release.wait()
+
+    clock = asyncio.get_running_loop().time
+    now = 0.0
+    with patch.object(notifier, "send", send), patch.object(asyncio.get_running_loop(), "time", lambda: clock() + now):
+        for title in ("in flight", "stale"):
+            notifier.queue(Notification(title=title, text="x"))
+        await asyncio.sleep(0)
+        now = 601.0
+        notifier.queue(Notification(title="new", text="x"))
+        release.set()
+        assert await notifier.flush()
+        await notifier.close()
+
+    assert sent == ["in flight", "new"]
+    assert "queued 601s ago: stale" in caplog.text
+
+
+async def test_close_counts_the_notification_being_retried(caplog):
+    notifier = WebhookNotifier("http://x/ingest", b"secret")
+    notifier._session = make_status_session(503)
+    for title in ("retrying", "queued"):
+        notifier.queue(Notification(title=title, text="x"))
+
+    await notifier.close(timeout=0.05)
+
+    assert "closed with 2 notification(s) unsent" in caplog.text
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +376,7 @@ async def test_teams_notifier_retries_a_5xx_whose_body_cannot_be_read(no_retry_d
 
 @pytest.mark.parametrize("statuses, headers, delays", [
     ((503, 503, 503), None, [2.0, 4.0]),  # the default RETRY_DELAYS
-    ((429, 200), {"Retry-After": "7"}, [7.0]),  # the server's wait instead
+    ((429, 200), {"Retry-After": "7"}, [7.0]),  # the server's longer wait instead
 ])
 async def test_teams_notifier_waits_between_retries(statuses, headers, delays, no_retry_delay, caplog):
     notifier = TeamsNotifier("http://example.invalid/hook")

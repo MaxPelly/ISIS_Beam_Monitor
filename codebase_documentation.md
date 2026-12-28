@@ -23,7 +23,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - `instlist.py`: `parse_instlist()` decodes `CS:INSTLIST`, which gives each instrument's PV prefix and target station.
 - `mcr.py`: `MCRNewsMonitor` polls the MCR news page and backs off when fetches fail.
 - `messages.py`: `Notification`, one pure builder for each event, the shared formatting helpers and `strip_controls`.
-- `notifiers.py`: `TeamsNotifier` sends Adaptive Cards. `WebhookNotifier` sends signed JSON to the push site. `NotificationChannel` passes each notification to its notifiers.
+- `notifiers.py`: `TeamsNotifier` sends Adaptive Cards. `WebhookNotifier` sends signed JSON to the push site, retrying for about 2 minutes so that a short site restart doesn't lose any, and drops those queued for over 10 minutes. `NotificationChannel` passes each notification to its notifiers.
 - `status.py`: `build()` makes the status page's payload from `DaemonState`. `StatusPublisher` posts it when it changes (checked every `status_interval`) and at least every 30s, and `render_text()` formats it for `isis-monitor status`.
 - `summary.py`: `compute_summary()` and `daily_summary_loop` send the daily uptime card for each target.
 - `storage.py`: `SQLiteStateStore` stores beam samples and snapshots.

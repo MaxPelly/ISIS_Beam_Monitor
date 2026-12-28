@@ -109,9 +109,9 @@ import itertools  # noqa: E402
 from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
 
 import aiohttp  # noqa: E402
+import pytest  # noqa: E402
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
-import pytest  # noqa: E402
 
 from isis_monitor.status import StatusPublisher  # noqa: E402
 from isis_monitor.tests.helpers import wait_until  # noqa: E402
