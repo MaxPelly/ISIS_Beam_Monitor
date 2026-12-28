@@ -61,8 +61,10 @@ class Notifier(ABC):
     keepalive pongs) or any other notifier.
     """
     QUEUE_SIZE = 100  # beyond this (e.g. a long Teams outage) the oldest are dropped
+    MAX_WAIT: Optional[float] = None  # seconds in the queue after which one is dropped, not sent
     _queue: Optional[asyncio.Queue] = None
     _worker: Optional[asyncio.Task] = None
+    _sending = False
     _closed = False
 
     @abstractmethod
@@ -79,19 +81,25 @@ class Notifier(ABC):
             self._queue = asyncio.Queue(maxsize=self.QUEUE_SIZE)
             self._worker = asyncio.create_task(self._send_loop())
         if self._queue.full():
-            dropped, _ = self._queue.get_nowait()
+            dropped, *_ = self._queue.get_nowait()
             self._queue.task_done()
             logger.warning(f"{name} send queue full; dropped notification: {dropped.title}")
-        self._queue.put_nowait((notification, route))
+        self._queue.put_nowait((notification, route, asyncio.get_running_loop().time()))
 
     async def _send_loop(self) -> None:
         while True:
-            notification, route = await self._queue.get()
+            notification, route, queued_at = await self._queue.get()
+            self._sending = True
             try:
-                await self.send(notification, route)
+                waited = asyncio.get_running_loop().time() - queued_at
+                if self.MAX_WAIT is not None and waited > self.MAX_WAIT:
+                    logger.warning(f"{type(self).__name__} dropped a notification queued {waited:.0f}s ago: {notification.title}")
+                else:
+                    await self.send(notification, route)
             except Exception:  # never let one bad send stop all later ones
                 logger.exception(f"{type(self).__name__} failed to send: {notification.title}")
             finally:
+                self._sending = False
                 self._queue.task_done()
 
     async def flush(self, timeout: Optional[float] = None) -> bool:
@@ -110,7 +118,8 @@ class Notifier(ABC):
         stop the worker and release any resources."""
         self._closed = True
         if not await self.flush(timeout):
-            logger.warning(f"{type(self).__name__} closed with {self._queue.qsize()} notification(s) unsent")
+            unsent = self._queue.qsize() + self._sending  # one may be between attempts
+            logger.warning(f"{type(self).__name__} closed with {unsent} notification(s) unsent")
         if self._worker is not None:
             self._worker.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -302,9 +311,12 @@ class WebhookNotifier(HTTPNotifier):
     receiver can reject forged or replayed requests. Every attempt is signed
     afresh; the payload's `id` stays the same, so a receiver can drop repeats.
 
-    It retries for about 2 minutes, so a push site restart loses nothing.
+    It retries for about 2 minutes, so a push site restart shorter than that
+    doesn't lose it. In a longer outage others queue behind it; one that has
+    waited over MAX_WAIT is dropped, as a phone would show it as if it were new.
     """
     RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0, 30.0, 60.0)  # 7 attempts
+    MAX_WAIT = 600.0
     LABEL = "Push webhook"
 
     def __init__(self, url: str, secret: bytes, timeout: float = 2.0, session: Optional[aiohttp.ClientSession] = None):

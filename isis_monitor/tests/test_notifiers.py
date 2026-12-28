@@ -199,6 +199,42 @@ async def test_webhook_notifier_outlasts_a_push_site_restart(tmp_path, no_retry_
     assert requests[0][1] == requests[1][1]
 
 
+async def test_webhook_notifier_drops_what_has_waited_too_long(caplog):
+    """After a long outage, stale notifications are dropped and newer ones sent."""
+    assert WebhookNotifier.MAX_WAIT == 600 and TeamsNotifier.MAX_WAIT is None
+    notifier, sent, release = WebhookNotifier("http://x/ingest", b"secret"), [], asyncio.Event()
+
+    async def send(notification, route):
+        sent.append(notification.title)
+        await release.wait()
+
+    clock = asyncio.get_running_loop().time
+    now = 0.0
+    with patch.object(notifier, "send", send), patch.object(asyncio.get_running_loop(), "time", lambda: clock() + now):
+        for title in ("in flight", "stale"):
+            notifier.queue(Notification(title=title, text="x"))
+        await asyncio.sleep(0)
+        now = 601.0
+        notifier.queue(Notification(title="new", text="x"))
+        release.set()
+        assert await notifier.flush()
+        await notifier.close()
+
+    assert sent == ["in flight", "new"]
+    assert "queued 601s ago: stale" in caplog.text
+
+
+async def test_close_counts_the_notification_being_retried(caplog):
+    notifier = WebhookNotifier("http://x/ingest", b"secret")
+    notifier._session = make_status_session(503)
+    for title in ("retrying", "queued"):
+        notifier.queue(Notification(title=title, text="x"))
+
+    await notifier.close(timeout=0.05)
+
+    assert "closed with 2 notification(s) unsent" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # TeamsNotifier — card structure
 # ---------------------------------------------------------------------------
