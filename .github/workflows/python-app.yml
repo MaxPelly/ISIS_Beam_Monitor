@@ -61,10 +61,21 @@ jobs:
         python-version: ${{ matrix.python-version }}
         cache: pip
         cache-dependency-path: requirements-dev.txt
-    - name: Check both lock files pin the same runtime versions
+    - name: Check the lock files match each other and pyproject.toml's setuptools
       run: |
-        missing=$(comm -23 <(grep == requirements.txt | sort) <(grep == requirements-dev.txt | sort))
-        test -z "$missing" || { echo "::error::Not in requirements-dev.txt: $missing"; exit 1; }
+        python - <<'EOF'
+        import re, sys, tomllib
+        from pathlib import Path
+
+        def lines(name):
+            return {line.rstrip(" \\") for line in Path(name).read_text().splitlines() if re.search("==|--hash=", line) and not line.startswith("#")}
+
+        if missing := lines("requirements.txt") - lines("requirements-dev.txt"):
+            sys.exit(f"::error::Not in requirements-dev.txt, so regenerate both (see the README): {sorted(missing)}")
+        build = [line for line in Path("requirements-build.in").read_text().splitlines() if line and not line.startswith("#")]
+        if build != tomllib.loads(Path("pyproject.toml").read_text())["build-system"]["requires"]:
+            sys.exit("::error::requirements-build.in differs from pyproject.toml's [build-system]")
+        EOF
     - name: Install and run without the development tools
       run: |
         python -m venv "$RUNNER_TEMP/runtime"

@@ -35,7 +35,9 @@ already there, `--no-build-isolation` so that it's built with the setuptools fro
 first step rather than a freshly downloaded one. The hashes, `--only-binary` and
 `--no-deps` follow pip's
 [Secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/) page;
-`--no-build-isolation` isn't covered there, only in `pip install --help`.
+`--no-build-isolation` is on the
+[pip install](https://pip.pypa.io/en/stable/cli/pip_install/) page. To see what it
+avoids, run the second step without it and with `-v`: pip downloads setuptools.
 
 Try both steps in a throwaway virtual environment first:
 
@@ -203,8 +205,11 @@ object (`"v": 1`) holding the notification's `id`, `title`, `text`,
 or `Summary`) and `monitor_version`.
 
 If the receiver can't be reached, or answers 429 or 5xx, the notification is retried
-for about 2 minutes, so a push site restart doesn't lose it. A longer `Retry-After` in
-the answer (up to 60s) is waited for. A retry keeps the same `id` and is signed afresh.
+for about 2 minutes, so a push site restart shorter than that doesn't lose it. A
+longer `Retry-After` in the answer (up to 60s) is waited for. A retry keeps the same
+`id` and is signed afresh. Later notifications queue behind it (100 at most), and one
+that has waited over 10 minutes is dropped with a warning in the log, rather than
+reaching phones as if new.
 
 ## Status page
 
@@ -319,14 +324,15 @@ checkout as the user the daemon should run as:
    sudo systemctl status isis-beam-monitor.service
    ```
 
-To upgrade, update the checkout, run both `pip install` steps again (the second alone
-wouldn't install a dependency that `requirements.txt` has changed) and restart the
-daemon:
+To upgrade, update the checkout, always run both `pip install` steps again (the second
+alone succeeds even if the dependencies are out of date, which `pip check` reports) and
+restart the daemon:
 
 ```bash
 git pull
 .venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
 .venv/bin/pip install --no-deps --no-build-isolation -e .
+.venv/bin/pip check
 sudo systemctl restart isis-beam-monitor
 ```
 
