@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from itertools import permutations
 
 import pytest
 
@@ -7,8 +8,10 @@ from isis_monitor.messages import (
     Notification,
     Severity,
     beam_change,
+    collection_resumed,
     collection_stalled,
     daily_summary,
+    experiment_finished,
     fmt_duration,
     fmt_time,
     get_timezone,
@@ -240,6 +243,39 @@ def test_daily_summary_builder_facts():
     assert "Data coverage" not in dict(daily_summary("TS1", **SUMMARY, coverage_pct=99.5).facts)
     facts = daily_summary("TS1", **SUMMARY, coverage_pct=62.4).facts
     assert facts[:2] == [("Uptime", "95%"), ("Data coverage", "62%")]
+
+
+def site_urgency(n):
+    """What push site 2.x works out for itself without an `urgency` (its push.push_urgency)."""
+    if (n.severity.value in ("warning", "attention") or n.topic == "MCR"
+            or (n.topic in ("TS1", "TS2", "Muons") and " off → " in n.title)):
+        return "high"
+    return "normal"
+
+
+HOUR = timedelta(hours=1)
+
+
+@pytest.mark.parametrize("n, urgency", [
+    *(pytest.param(beam_change("TS1", **kw(CHANGE, prev_state=old, new_state=new)),
+                   "high" if "off" in (old, new) or old == "high" or (old, new) == ("medium", "low") else "normal",
+                   id=f"{old} to {new}")
+      for old, new in permutations(("off", "low", "medium", "high"), 2)),
+    *(pytest.param(startup_status("TS1", state=state, beam_val=1.0, time_now=DT), "normal", id=f"online, {state}")
+      for state in ("off", "high")),
+    pytest.param(run_started("PEARL", **kw(STARTED, new_run_name="beam off → on")), "normal", id="run started"),
+    pytest.param(run_restarted("PEARL", run_number="1", run_name="Run", time_now=DT), "normal", id="run restarted"),
+    pytest.param(run_finishing("PEARL", **FINISHING), "normal", id="run finishing"),
+    pytest.param(collection_stalled("PEARL", **STALLED), "high", id="stalled"),
+    pytest.param(collection_resumed("PEARL", stalled_for=HOUR, time_now=DT), "normal", id="resumed"),
+    pytest.param(experiment_finished("PEARL", rb_number="1", runs=1, uah=1, duration=HOUR, partial=False, time_now=DT),
+                 "normal", id="experiment finished"),
+    *(pytest.param(mcr_news(news, time_now=DT), "high", id=f"news, {news}")
+      for news in ("update", "beam back", "fault", "shutdown")),
+    *(pytest.param(daily_summary("TS1", **kw(SUMMARY, uptime_pct=pct)), "normal", id=f"summary, {pct}%") for pct in (5, 95)),
+])
+def test_urgency_is_what_the_push_site_would_work_out(n, urgency):
+    assert n.urgency == site_urgency(n) == urgency
 
 
 def test_sparkline_chars():

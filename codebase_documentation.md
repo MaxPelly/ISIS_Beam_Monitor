@@ -45,7 +45,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 ## Checklists
 
 **A new notification type**
-1. Add a builder to `messages.py` that sets `topic` (and `beam` for beam cards). Test it in `test_messages.py`.
+1. Add a builder to `messages.py` that sets `topic` (and `beam` for beam cards), and `urgent` if it should wake a sleeping phone though it's no warning. Test it in `test_messages.py`.
 2. Call it from the monitor or tracker and `broadcast()` it on the right channel. If the routing changes, update `build_channels`.
 3. If it uses a new `topic`, add it to the push site's topics (`BASE_TOPICS` in its `push_site/prefs.py`).
 

@@ -200,9 +200,11 @@ Each request has an `X-Timestamp` header (Unix seconds) and an `X-Signature` hea
 the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret (the file's contents with
 surrounding whitespace, such as the trailing newline, removed). The body is a JSON
 object (`"v": 1`) holding the notification's `id`, `title`, `text`,
-`severity`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
+`severity`, `urgency`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
 (ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`, the instrument name, `MCR`
-or `Summary`) and `monitor_version`.
+or `Summary`) and `monitor_version`. `urgency` is `high`, to wake a sleeping phone at
+once, for warnings and attention (e.g. a beam going off), a beam coming back on and all
+MCR news, and `normal` for the rest. Push sites before 2.1.0 ignore it and work out the same.
 
 If the receiver can't be reached, or answers 429 or 5xx, the notification is retried
 for about 2 minutes, so a push site restart shorter than that doesn't lose it. A
