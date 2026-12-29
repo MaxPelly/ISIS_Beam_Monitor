@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from isis_monitor import instlist
-from isis_monitor.config import BEAM_NAMES
+from isis_monitor.config import DEFAULT_BEAMS, BeamTargetConfig
 from isis_monitor.runs import saved_number, saved_time
 
 logger = logging.getLogger(__name__)
@@ -28,13 +28,14 @@ class DaemonState:
     health and recent run completions. Confined to the event-loop thread
     (it isn't thread-safe)."""
 
-    def __init__(self, instrument_names: Iterable[str] = ()):
+    def __init__(self, instrument_names: Iterable[str] = (), beams: Tuple[BeamTargetConfig, ...] = DEFAULT_BEAMS):
+        self.beams = tuple(beams)
         self.beam_states: Dict[str, Dict[str, object]] = {
-            beam: {"current": 0.0, "power": "unknown"} for beam in BEAM_NAMES
+            beam.name: {"current": 0.0, "power": "unknown"} for beam in self.beams
         }
         self.history: Dict[str, Deque[Tuple[datetime, float, str]]] = {
             # Bounded by trim_history_before(), which the daemon calls every sample_interval
-            beam: deque() for beam in BEAM_NAMES
+            beam.name: deque() for beam in self.beams
         }
         self.mcr_news = MCR_NEWS_PLACEHOLDER
         self.mcr_news_at: Optional[datetime] = None  # when this run of the daemon last saw it change
@@ -78,11 +79,13 @@ class DaemonState:
         rows as (timestamp, beam, current, power) for persisting. Beams with
         no live reading ("unknown", e.g. just after reconnecting) are skipped."""
         ts = ts or datetime.now(timezone.utc)
-        rows = [
-            (ts, beam, float(state["current"]), str(state["power"]))
-            for beam, state in self.beam_states.items()
-            if state["power"] != "unknown"
-        ]
+        rows = []
+        for beam in self.beams:
+            state = self.beam_states[beam.name]
+            # While a beam's feed is down its value is stale, and sampling it would
+            # count as beam time in the daily summary; leave a gap instead.
+            if state["power"] != "unknown" and self.health.get(beam.feed) == "connected":
+                rows.append((ts, beam.name, float(state["current"]), str(state["power"])))
         for _, beam, current, power in rows:
             self.append_beam_sample(beam, current, power, ts=ts)
         return rows
@@ -101,11 +104,12 @@ class DaemonState:
         if self.health.get(component) == status:
             return
         self.health[component] = status
-        if component == "beam" and status != "connected":
-            # No readings arrive without the feed, so the last ones can't be
+        if status != "connected":
+            # No readings arrive without a beam's feed, so its last one can't be
             # trusted; PVWS re-sends every value once it reconnects.
-            for beam, beam_state in self.beam_states.items():
-                self.update_beam_state(beam, float(beam_state["current"]), "unknown")
+            for beam in self.beams:
+                if beam.feed == component:
+                    self.update_beam_state(beam.name, float(self.beam_states[beam.name]["current"]), "unknown")
 
     def record_run_completed(self, instrument: str, ts: datetime, run_number: str, uah: float) -> None:
         """Record a completed run and the µA·h it collected (ignored for an unknown instrument)."""
@@ -146,12 +150,12 @@ class DaemonState:
             logger.warning("Corrupt daemon state snapshot, starting fresh.")
             return
         beam_states = snap.get("beam_states")
-        for beam in BEAM_NAMES:
+        for beam in self.beam_states:
             try:
                 current = saved_number(beam_states[beam]["current"])
             except (TypeError, KeyError, ValueError):  # missing or malformed: keep the default
                 continue
-            # The power is left "unknown" until the beam feed connects: the
+            # The power is left "unknown" until the beam's feed connects: the
             # saved one may be long out of date.
             self.beam_states[beam] = {"current": current, "power": "unknown"}
         self.mcr_news = str(snap.get("mcr_news", self.mcr_news))

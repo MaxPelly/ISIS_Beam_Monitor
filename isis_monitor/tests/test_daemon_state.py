@@ -4,9 +4,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from isis_monitor.config import DEFAULT_BEAMS, BeamTargetConfig
 from isis_monitor.daemon_state import DaemonState
 
 INSTRUMENTS = ["PEARL", "WISH"]
+DIAMOND = BeamTargetConfig("Diamond", "", (0, 10, 250), unit="mA", feed="diamond")  # a beam on a feed of its own
 
 
 def test_snapshot_is_a_copy_of_what_is_saved():
@@ -26,6 +28,7 @@ def test_snapshot_is_a_copy_of_what_is_saved():
 
 def test_history_sampling_and_trimming():
     state = DaemonState()
+    state.update_health("beam", "connected")
     state.update_beam_state("TS1", 150.0, "high")
     ts = datetime(2026, 1, 1, tzinfo=timezone.utc)
     assert state.sample_all_currents(ts) == [(ts, "TS1", 150.0, "high")]  # the others have no reading yet
@@ -166,3 +169,34 @@ def test_beams_are_unknown_while_the_beam_feed_is_down():
     assert state.beam_states["TS1"]["power"] == "high"
     state.update_health("mcr", "disconnected")  # other components leave beams alone
     assert state.beam_states["TS1"]["power"] == "high"
+
+
+@pytest.mark.parametrize("component, unknown", [
+    ("beam", {"TS1", "TS2", "Muons"}), ("diamond", {"Diamond"}), ("mcr", set()), ("daemon", set())])
+def test_a_feed_going_down_leaves_the_beams_on_others_known_and_sampled(component, unknown):
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND))
+    for feed in ("beam", "diamond"):
+        state.update_health(feed, "connected")
+    for beam in state.beam_states:
+        state.update_beam_state(beam, 5.0, "low")
+    state.update_health(component, "disconnected")
+    assert {beam for beam, s in state.beam_states.items() if s["power"] == "unknown"} == unknown
+    assert {beam for _, beam, _, _ in state.sample_all_currents()} == state.beam_states.keys() - unknown
+
+
+def test_a_beam_whose_feed_has_no_health_is_not_sampled():
+    state = DaemonState(beams=(DIAMOND,))
+    state.update_beam_state("Diamond", 300.0, "high")
+    assert state.sample_all_currents() == [] and not state.history["Diamond"]
+
+
+def test_a_snapshot_restores_only_the_configured_beams():
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND))
+    state.update_beam_state("Diamond", 300.0, "high")
+    raw = json.dumps(state.snapshot())
+    for beams, restored in (((DIAMOND,), {"Diamond": {"current": 300.0, "power": "unknown"}}),
+                            (DEFAULT_BEAMS, DaemonState().beam_states)):
+        state = DaemonState(["PEARL"], beams)
+        state.restore_from_snapshot_json(raw)
+        assert state.beam_states == restored
+        assert state.instrument_names == {"PEARL"}  # the first positional argument, as outside scripts pass it

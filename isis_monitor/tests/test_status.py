@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from isis_monitor.config import InstrumentConfig
+from isis_monitor.config import DEFAULT_BEAMS, BeamTargetConfig, InstrumentConfig
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instrument import InstrumentTracker
 from isis_monitor.runs import RunInfo
@@ -48,9 +48,9 @@ def test_beams_news_and_health():
     ts1, ts2 = status["beams"][:2]
     assert (ts1["current"], ts1["power"], ts1["since"]) == (152.34, "high", "2026-10-13T11:00:00+00:00")
     assert (ts2["current"], ts2["power"], ts2["since"]) == (None, "unknown", None)  # not 0: no reading yet
-    assert [b["name"] for b in status["beams"]] == ["TS1", "TS2", "Muons"]
+    assert [(b["name"], b["unit"]) for b in status["beams"]] == [("TS1", "µA"), ("TS2", "µA"), ("Muons", "µA")]
     assert status["mcr"]["news"] == "Beam on." and status["mcr"]["seen_at"]
-    assert status["health"]["beam"] == "connected"
+    assert status["health"] == {"daemon": "starting", "beam": "connected", "mcr": "unknown"}
     assert (status["v"], status["kind"], status["interval_s"]) == (1, "status", 60)
 
 
@@ -185,3 +185,41 @@ def test_render_text_is_wide_wherever_it_fits():
     wide = render_text(status)
     needs = max(_cells(line) for line in wide.split("\nMCR news")[0].splitlines())
     assert render_text(status, needs) == wide != render_text(status, needs - 1)  # however long the news
+
+
+def beams_status(beams):
+    """A status with `beams`, each at 40 since 12:00 UK time but for TS2 (unknown)."""
+    state = DaemonState(beams=beams)
+    for beam in state.beam_states.keys() - {"TS2"}:
+        state.update_beam_state(beam, 40.0, "medium")
+    return build(state, dict.fromkeys(state.beam_states, NOW - timedelta(hours=1)), 60, NOW)
+
+
+@pytest.mark.parametrize("columns, expected", [
+    (0, ["TS1      40.0 µA  medium  since 12:00", "TS2         ? µA  unknown", "Muons    40.0 µA  medium  since 12:00"]),
+    (40, ["TS1    40.0 µA medium  since 12:00", "TS2       ? µA unknown", "Muons  40.0 µA medium  since 12:00"])])
+@pytest.mark.parametrize("sends_unit", [True, False])  # False: a daemon from before it did
+def test_render_text_of_the_isis_beams(columns, expected, sends_unit):
+    status = beams_status(DEFAULT_BEAMS)
+    if not sends_unit:
+        for beam in status["beams"]:
+            del beam["unit"]
+    lines = render_text(status, columns).splitlines()
+    assert lines[lines.index("") + 1:][:4] == [*expected, ""]
+
+
+def test_a_beam_with_a_longer_name_and_another_unit():
+    status = beams_status((*DEFAULT_BEAMS, BeamTargetConfig("Diamond", "", (0, 10, 250), unit="mA", feed="diamond")))
+    assert [(b["name"], b["unit"]) for b in status["beams"]][3:] == [("Diamond", "mA")]
+    assert render_text(status).splitlines()[2:6] == [
+        "TS1        40.0 µA  medium  since 12:00",
+        "TS2           ? µA  unknown",
+        "Muons      40.0 µA  medium  since 12:00",
+        "Diamond    40.0 mA  medium  since 12:00"]
+    assert "\nTS1      40.0 µA medium  since 12:00\n" in render_text(status, 40)
+    assert "\nDiamond  40.0 mA medium  since 12:00\n" in render_text(status, 40)
+
+
+@pytest.mark.parametrize("columns", [0, 40])
+def test_render_text_copes_with_no_beams(columns):
+    assert "MCR news:\n(none yet)" in render_text(beams_status(()), columns)

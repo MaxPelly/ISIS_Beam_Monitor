@@ -10,7 +10,9 @@ works with (before 2.1.0, the version its `push_site` submodule pointed at).
 
 - A receiver of the status that answers with a 2xx other than 204 (the push site gives 204) counts as taking it. It was logged as a refusal, and sent the status again at every check.
 - The README no longer has the steps for moving from an install under your own user (2.1.x and older); [2.2.0's](https://github.com/MaxPelly/ISIS_Beam_Monitor/blob/v2.2.0/README.md#moving-from-an-install-under-your-own-user) does.
+- Each beam in the status (the push site's and `isis-monitor status --json`) has a `unit`, `µA` for all three.
 - For development: the status publisher and the push site outage watch are in `publisher.py`, split from `status.py`.
+- For development: the state and status take their beams from the config, each with its own unit and feed, rather than assuming three on one feed. CI runs on pull requests to any branch.
 
 ## [2.3.0] - 2026-12-29
 

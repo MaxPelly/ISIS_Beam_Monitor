@@ -161,8 +161,8 @@ def build_channels(config, dummy: bool, session: Optional[aiohttp.ClientSession]
 
 
 async def state_persistence_loop(config, state: DaemonState, store: SQLiteStateStore, stop_event: asyncio.Event):
-    """Every sample_interval: sample beam currents into history (while the
-    beam feed is connected) and persist them."""
+    """Every sample_interval: sample beam currents into history (while each
+    beam's feed is connected) and persist them."""
     while True:
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=config.sample_interval)
@@ -172,9 +172,7 @@ async def state_persistence_loop(config, state: DaemonState, store: SQLiteStateS
 
         try:
             ts = datetime.now(timezone.utc)
-            # While the beam feed is down the values are stale, and sampling them
-            # would count as beam time in the daily summary; leave a gap instead.
-            rows = state.sample_all_currents(ts) if state.health["beam"] == "connected" else []
+            rows = state.sample_all_currents(ts)
             cutoff = ts - timedelta(days=config.retention_days)
             state.trim_history_before(ts - HISTORY_WINDOW)
             snap = json.dumps(state.snapshot())
@@ -218,7 +216,8 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     """Run until stopped; returns True if the daemon should restart itself."""
     install_signal_handlers(stop_event)
 
-    state = DaemonState(instrument_names=[inst.name for inst in config.instruments])  # health starts as "starting"
+    # Its health starts as "starting"
+    state = DaemonState(instrument_names=[inst.name for inst in config.instruments], beams=config.beams)
 
     store, raw_snap, recent_samples = await asyncio.to_thread(open_store, Path(config.daemon_db_path))
     state.restore_from_snapshot_json(raw_snap)
