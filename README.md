@@ -105,7 +105,7 @@ Times are in seconds unless the key says minutes.
 | `[DATA]` | `mcr_news_url` | none (**required**) | URL | The MCR news text feed. |
 | | `isis_websocket_url` | blank | PVWS WebSocket URL | The PV feed for beams and instruments; blank (logged as a warning) watches neither. |
 | | `mcr_page_url` | blank | URL | Link for an "Open MCR news" button on MCR cards; blank for none. |
-| `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards and the daily summary; blank disables it. |
+| `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards, the daily summary and the push site's outage cards; blank disables it. |
 | | `experiment_teams_url` | blank | `https://` URL | Teams webhook for every instrument's run and experiment cards; blank disables it. |
 | | `news_teams_url` | blank | `https://` URL | Teams webhook for MCR news cards; blank disables it. |
 | `[PUSH]` | `url` | blank | `http://` or `https://` URL, or `unix:` and a socket's absolute path | Also POST every notification, signed, here, and the status to this URL plus `/status`; blank disables it. `unix:/run/isis-push-site/ingest.sock` posts to `/ingest` over the push site's socket. Plain `http://` to a non-local host is warned about. |
@@ -221,7 +221,11 @@ between doesn't restart them, but the card waits until a minute after the last. 
 back" follows once the site has taken every status for a minute. With a long
 `status_interval`, either comes with the first status sent after that. Restarting the daemon
 neither repeats the card nor loses the all-clear, but starts the 5 minutes of an outage not
-yet announced again. Without `beam_teams_url` there are no cards, only the log's warnings.
+yet announced again. If Teams can't take the "down" card after the usual retries, it isn't
+sent again, but "Push site back" still says since when. Without `beam_teams_url` there are no
+cards, only the log's warnings. Both cards' `channel` is "Beam Updates", while every other
+card on that webhook has its beam target's name, so a flow that routes on `channel` needs a
+case for it.
 
 ## Status page
 
@@ -366,7 +370,7 @@ and `sudo -v` on its own first, so that no later line is taken for your password
 
 `deploy/isis-monitor` runs `status`, `reconnect`, `config` and `stop` with that config,
 from any directory, switching to `isis-monitor` with `sudo`: the daemon answers only its
-own user. They work only while the daemon runs, as systemd creates
+own user. `isis-monitor --version` needs no `sudo`. The rest work only while the daemon runs, as systemd creates
 `/run/isis-beam-monitor`. In a shell where a venv with the monitor is active,
 `isis-monitor` is that venv's command instead.
 
@@ -392,6 +396,17 @@ sudo systemctl daemon-reload
 sudo systemctl restart isis-beam-monitor
 ```
 
+To follow the unreleased branch instead, clone with `--branch AI_assisted_main`, or switch
+an existing install to it. Then, at each upgrade, after the `fetch`, run this in place of
+the `checkout` above:
+
+```bash
+sudo git -C /opt/isis-beam-monitor checkout --detach origin/AI_assisted_main
+```
+
+A plain `checkout AI_assisted_main` stays on the commit the local branch was at
+(git-checkout(1)). `sudo git -C /opt/isis-beam-monitor log -1 --oneline` shows what's installed.
+
 #### Moving from an install under your own user
 
 Before 2.2.0 the daemon ran as your own user, from a checkout in your home directory.
@@ -402,6 +417,8 @@ for 5 minutes: read steps 3 and 4 through first, then do them together.
 1. **Check what the old install uses:**
    ```bash
    sudo -v
+   ```
+   ```bash
    systemctl cat isis-beam-monitor
    sudo grep -nEi '^ *(db_path|socket_path|lock_file|file|secret_file) *[=:]' /etc/isis-beam-monitor/config.ini
    ```
@@ -424,7 +441,12 @@ for 5 minutes: read steps 3 and 4 through first, then do them together.
    `sudo -u isis-monitor /opt/isis-beam-monitor/.venv/bin/isis-monitor --version` works and
    `readlink` shows a Python outside `/home` and `/root`.
 3. **Stop the daemon, and keep a copy** of the old unit, config and database, root's alone
-   (cp(1); `-a` keeps the owners):
+   (cp(1); `-a` keeps the owners). First, on its own:
+   ```bash
+   sudo -v
+   ```
+   Then this, once only. Repeated after step 4, it would replace the saved unit with the new
+   one:
    ```bash
    sudo install -d -m 700 /root/isis-monitor-before-move
    sudo systemctl stop isis-beam-monitor
@@ -450,24 +472,28 @@ for 5 minutes: read steps 3 and 4 through first, then do them together.
    `chown`: when a unit starts and either belongs to another user, systemd changes the owner
    of it and everything in it (systemd.exec(5), under `RuntimeDirectory=`,
    `StateDirectory=`). If the directory already has the right owner, it leaves what's
-   inside alone, so don't change only the directory yourself.
+   inside alone, so don't change only the directory yourself. If any of this step fails, roll
+   back as below rather than starting again from step 3.
 5. **Check it:**
    ```bash
    systemctl show -p User -p ProtectHome isis-beam-monitor
    isis-monitor status
    sudo ls -l /etc/isis-beam-monitor /var/lib/isis-beam-monitor
-   sudo -u isis-monitor ls ~/.ssh
+   sudo -u isis-monitor ls ~
    ```
    - `systemctl show` gives `User=isis-monitor` and `ProtectHome=yes`.
    - The status shows each beam's last 24 hours, with a gap only for the stop, and the runs
      that were under way.
    - The files are `isis-monitor`'s.
-   - `ls ~/.ssh`, which your shell makes your own directory, fails with "Permission denied".
-     If it doesn't, your home directory is open to every user on the server:
-     `chmod o-rx ~` closes it (chmod(1)).
+   - `ls ~`, which your shell makes your own home directory, must fail with "Permission
+     denied". If it lists your files, your home directory is open to every user on the
+     server: `chmod o-rx ~` closes it (chmod(1)).
    - A save still restarts the daemon: change a setting in `isis-monitor config` (e.g.
      `finish_warning_minutes`), save, and `journalctl -u isis-beam-monitor -n 20` shows
      "restarting daemon" and then "starting". Change it back the same way.
+   - With the push site, the outage cards work: `sudo systemctl stop isis-push-site`, wait 6
+     minutes for "Push site down" in Teams, then `sudo systemctl start isis-push-site`, and
+     "Push site back" comes within 2 minutes. Phones get nothing while it's stopped.
 
 From then on use `isis-monitor status` and so on, without a config path: the old checkout's
 `.venv/bin/isis-monitor` can't read the config or reach the daemon from your account. Keep
@@ -475,7 +501,13 @@ that checkout until you're sure you won't roll back, as the old unit runs from i
 delete it, and the copy, whose config holds your webhook URLs, with
 `sudo rm -r /root/isis-monitor-before-move` (rm(1)).
 
-**To roll back,** from the same account:
+**To roll back,** from the same account, first on its own:
+
+```bash
+sudo -v
+```
+
+Then:
 
 ```bash
 sudo systemctl stop isis-beam-monitor

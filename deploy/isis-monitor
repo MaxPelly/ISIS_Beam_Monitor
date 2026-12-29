@@ -6,6 +6,7 @@
 #   isis-monitor reconnect
 #   isis-monitor config
 #   isis-monitor stop         (sudo systemctl start isis-beam-monitor starts it again)
+#   isis-monitor --version
 # For the README's layout as is; install it at /usr/local/bin/isis-monitor,
 # owned by root and not writable by anyone else:
 #   sudo install -m 755 deploy/isis-monitor /usr/local/bin/isis-monitor
@@ -14,9 +15,12 @@ monitor=/opt/isis-beam-monitor
 config=/etc/isis-beam-monitor/config.ini
 user=isis-monitor
 
+usage="usage: isis-monitor status [--json]|reconnect|config|stop|--version (add --help for a command's options)"
 case "${1:-}" in
     status|reconnect|config|stop) ;;
-    *) echo "usage: isis-monitor status [--json]|reconnect|config|stop (add --help for a command's options)" >&2; exit 2 ;;
+    --version) exec "$monitor/.venv/bin/isis-monitor" --version ;;  # needs no sudo: anyone can read the checkout
+    -h|--help) echo "$usage"; exit ;;
+    *) echo "$usage" >&2; exit 2 ;;
 esac
 
 if [ "$(id -un)" != "$user" ]; then
