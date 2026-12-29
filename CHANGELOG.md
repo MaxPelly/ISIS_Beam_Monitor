@@ -8,14 +8,18 @@ works with (before 2.1.0, the version its `push_site` submodule pointed at).
 
 ## [Unreleased]
 
-The install step changes: upgrade with `pip install --require-hashes --only-binary :all: -r requirements.txt` and then `pip install --no-deps --no-build-isolation -e .` in the checkout, both every time, and restart the daemon. No config change.
+Works with push site 2.0.0 and later. **The service's install moves**: the daemon runs as its own user, `isis-monitor`, from a root-owned `/opt/isis-beam-monitor`, instead of as you from your home directory. Follow [Moving from an install under your own user](https://github.com/MaxPelly/ISIS_Beam_Monitor#moving-from-an-install-under-your-own-user) in the README, which also has the way back. The config and database carry over. Every install and upgrade now takes two `pip install` steps, both in the README.
 
+- **Breaking (service):** `deploy/isis-beam-monitor.service` has fixed paths and `User=isis-monitor`, with no placeholders to fill in, and `ProtectHome=yes`, so the daemon can no longer read your home directory. Its config belongs to `isis-monitor`: edit it with `isis-monitor config` or `sudoedit`.
+- **Breaking (service):** `.venv/bin/isis-monitor status`, `config`, `reconnect` and `stop` no longer work from your own account, as the daemon answers only its own user. `deploy/isis-monitor`, installed as `/usr/local/bin/isis-monitor`, replaces them: `isis-monitor status` and so on, from any directory and without the config's path. A daemon run by hand works as before.
+- When the push site has taken no status for 5 minutes, a "Push site down" card on the beam channel's Teams webhook says that phones aren't getting notifications, why, and since when. "Push site back" follows once it has taken them for a minute. Restarting the daemon neither repeats the first nor loses the second. Both have the Teams payload channel "Beam Updates", which no other card has: a flow that routes on `channel` needs to handle it.
+- Push notifications say how urgent they are (`urgency`), which push site 2.1.0 and later uses instead of working it out from the title. Which ones wake a sleeping phone doesn't change.
 - A notification the push site can't take (unreachable or failing) is retried for about 2 minutes, not 6 seconds, so restarting the site doesn't lose it. Teams cards are still retried for about 6 seconds.
 - In a longer outage, a notification for the push site that has been queued for over 10 minutes is dropped with a warning, rather than reaching phones late as if it were new.
 - The warning when the daemon stops with notifications unsent counts the one being retried.
 - A `Retry-After` shorter than the notifier's own delay no longer cuts that delay short, so a push site whose database is busy (which asks for 2s) gets the full 2 minutes too.
-- `requirements.txt` and `requirements-dev.txt` are back, as lock files: the exact version and hashes of every dependency, and of the setuptools that builds the monitor. `pyproject.toml` still sets the ranges they're compiled from (see the README). An upgrade needs both install steps, since the second no longer installs dependencies or complains if they're out of date.
-- CI also lints and tests with the locked versions, the release workflow lints before it tests, and Dependabot proposes updates to the dependencies and GitHub Actions weekly.
+- `requirements.txt` and `requirements-dev.txt` are back, as lock files: the exact version and hashes of every dependency, and of the setuptools that builds the monitor. `pyproject.toml` still sets the ranges they're compiled from (see the README). Install with `pip install --require-hashes --only-binary :all: -r requirements.txt` and then `pip install --no-deps --no-build-isolation -e .`, both every time, since the second no longer installs dependencies or complains if they're out of date.
+- CI also lints and tests with the locked versions and checks the service's files, the release workflow lints before it tests, and Dependabot proposes updates to the dependencies and GitHub Actions weekly.
 
 ## [2.1.1] - 2026-10-16
 
