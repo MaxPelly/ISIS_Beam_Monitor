@@ -1,4 +1,4 @@
-# Lints and tests every push and pull request to the main branch, on each
+# Lints and tests every push to the main branch and every pull request, on each
 # supported Python: with the newest dependencies pyproject.toml allows (build)
 # and with the locked ones the README installs (locked). deploy-files checks the
 # service's unit (test_deploy.py runs its wrapper).
@@ -9,7 +9,6 @@ on:
   push:
     branches: [ "AI_assisted_main" ]
   pull_request:
-    branches: [ "AI_assisted_main" ]
 
 permissions:
   contents: read
