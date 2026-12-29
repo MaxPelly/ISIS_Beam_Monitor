@@ -12,6 +12,7 @@ from isis_monitor.messages import (
     beam_change,
     collection_resumed,
     collection_stalled,
+    combined_daily_summary,
     daily_summary,
     experiment_finished,
     fmt_duration,
@@ -91,6 +92,8 @@ FINISHING = dict(run_name="Run 1", counts_collected=150.0, counts_target=130.0, 
 STALLED = dict(beam_target="TS1", stalled_for=timedelta(minutes=17), time_now=DT)
 SUMMARY = dict(uptime_pct=95.0, trips=0, longest_on_streak=timedelta(hours=10), sparkline="▇", instrument_runs={},
                time_now=DT)
+DAY = {**{key: value for key, value in SUMMARY.items() if key != "time_now"}, "coverage_pct": 100.0}
+NO_DATA = {**DAY, "uptime_pct": 0.0, "longest_on_streak": timedelta(0), "sparkline": "", "coverage_pct": 0.0}
 
 
 def kw(base, **overrides):
@@ -115,6 +118,8 @@ ALL_BUILDERS = [
                  "MCR", "", ["Machine update."], id="mcr_news"),
     pytest.param(lambda: daily_summary("TS1", **SUMMARY), "TS1 daily summary", Severity.GOOD, "📊",
                  "Summary", "TS1", ["95% uptime"], id="daily_summary"),
+    pytest.param(lambda: combined_daily_summary({"TS1": DAY, "TS2": DAY}, time_now=DT), "Daily beam summary",
+                 Severity.GOOD, "📊", "Summary", "", ["TS1: 95% up", "TS2: 95% up"], id="combined_daily_summary"),
 ]
 
 
@@ -248,6 +253,34 @@ def test_daily_summary_builder_facts():
     assert facts[:2] == [("Uptime", "95%"), ("Data coverage", "62%")]
 
 
+def test_combined_daily_summary_has_a_line_per_beam_and_every_beams_facts():
+    n = combined_daily_summary({
+        "TS1": kw(DAY, uptime_pct=98.2, trips=2, instrument_runs={"PEARL": (6, 512.34), "SXD": (0, 0.0)}),
+        "TS2": kw(DAY, uptime_pct=100.0, trips=1, coverage_pct=99.5),
+        "Muons": kw(DAY, uptime_pct=71.0, trips=5, longest_on_streak=timedelta(hours=5, minutes=30), coverage_pct=98.4),
+        "Diamond": kw(NO_DATA, instrument_runs={"I15": (1, 60.0)}),  # runs seen though the beam wasn't
+        "Other": kw(NO_DATA, instrument_runs={"IDLE": (0, 0.0)}),
+    }, time_now=DT)
+    assert n.text == ("TS1: 98% up, 2 trips\nTS2: 100% up, 1 trip\nMuons: 71% up, 5 trips (data for 98%)\n"
+                      "Diamond: no data\nOther: no data")
+    assert n.facts == [
+        ("TS1 longest on", "10h 0m"),
+        ("PEARL", "6 runs, 512.3 µA·h"),
+        ("SXD", "no runs"),
+        ("TS2 longest on", "10h 0m"),
+        ("Muons longest on", "5h 30m"),
+        ("I15", "1 run, 60.0 µA·h"),
+    ]
+    assert n.severity == Severity.INFO  # not every beam had 90% uptime
+
+
+def test_combined_daily_summary_fits_a_push():
+    """The push site cuts a push's text to 300 characters."""
+    worst = kw(DAY, uptime_pct=100.0, trips=1440, coverage_pct=98.0)
+    n = combined_daily_summary(dict.fromkeys(("TS1", "TS2", "Muons", "Diamond"), worst), time_now=DT)
+    assert len(n.text) <= 300
+
+
 HOUR = timedelta(hours=1)
 
 
@@ -268,6 +301,8 @@ HOUR = timedelta(hours=1)
     *(pytest.param(mcr_news(news, time_now=DT), "high", id=f"news, {news}")
       for news in ("update", "beam back", "fault", "shutdown")),
     *(pytest.param(daily_summary("TS1", **kw(SUMMARY, uptime_pct=pct)), "normal", id=f"summary, {pct}%") for pct in (5, 95)),
+    *(pytest.param(combined_daily_summary({"TS1": kw(DAY, uptime_pct=pct)}, time_now=DT), "normal",
+                   id=f"combined summary, {pct}%") for pct in (5, 95)),
 ])
 def test_urgency(n, urgency):
     """As push sites before 2.1.0 work out for themselves."""

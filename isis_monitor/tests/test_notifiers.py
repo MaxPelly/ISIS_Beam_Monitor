@@ -300,6 +300,18 @@ def test_notification_channel_routes_by_its_name_or_its_route(caplog):
     routed.broadcast(beam_card)
     notifiers[0].queue.assert_called_with(beam_card, "Muons")
 
+    # `teams` picks only the Teams notifiers, or only the others.
+    teams = MagicMock(spec=TeamsNotifier)
+    routed.add_notifier(teams)
+    for only_teams, picked, other in ((True, teams, notifiers[0]), (False, notifiers[0], teams)):
+        teams.reset_mock()
+        notifiers[0].reset_mock()
+        routed.broadcast(beam_card, teams=only_teams)
+        picked.queue.assert_called_once_with(beam_card, "Muons")
+        other.queue.assert_not_called()
+    routed.broadcast(beam_card)
+    teams.queue.assert_called_once_with(beam_card, "Muons")
+
     # A channel with no notifiers just says so, at DEBUG level.
     with caplog.at_level(logging.DEBUG):
         NotificationChannel("Beam Updates").broadcast(Notification(title="Title", text="some message"))

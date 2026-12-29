@@ -8,6 +8,7 @@ works with (before 2.1.0, the version its `push_site` submodule pointed at).
 
 ## [Unreleased]
 
+- Phones get the daily summary as one notification, with a line for each beam, rather than one per beam. It leaves out the sparklines, which the push site's Status section shows. Teams still gets a card per beam, with the same `channel` as before. `--dummy` logs the phones' one.
 - A receiver of the status that answers with a 2xx other than 204 (the push site gives 204) counts as taking it. It was logged as a refusal, and sent the status again at every check.
 - The README no longer has the steps for moving from an install under your own user (2.1.x and older); [2.2.0's](https://github.com/MaxPelly/ISIS_Beam_Monitor/blob/v2.2.0/README.md#moving-from-an-install-under-your-own-user) does.
 - Each beam in the status (the push site's and `isis-monitor status --json`) has a `unit`, `µA` for all three.

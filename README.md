@@ -9,7 +9,7 @@ This is a Python application that monitors the status of the ISIS beam, experime
 - **Beam Updates**: Monitors the ISIS beam status and sends debounced state-change cards (with severity colour, emoji, current/previous readings and time-in-state) based on configurable thresholds. Correlated multi-target trips are called out in the same card.
 - **Experiment Updates**: Tracks run starts/finishes on any number of instruments, each with its own notify threshold, using each instrument's total µA·h collected (`IN:<NAME>:DAE:TOTALUAMPS`): previous-run stats and the new run's target, collection rate and ETA, a warning if data collection stalls while that instrument's beam is on and its DAE is running (and a card when it resumes), and a summary of each experiment (runs, µA·h, duration) when the instrument's RB number changes or goes to "0" (no experiment).
 - **MCR News**: Fetches the latest Main Control Room (MCR) news and classifies each update's severity (good/attention/warning) by keyword, with an optional "Open MCR news" link.
-- **Daily Summary**: Sends a per-target uptime/trip/sparkline summary card once a day at a configurable time, with the runs and µA·h of each instrument on that target over the last 24h.
+- **Daily Summary**: Sends a per-target uptime/trip/sparkline summary card to Teams once a day at a configurable time, with the runs and µA·h of each instrument on that target over the last 24h. The signed webhook (e.g. phones) gets one notification covering every target, without the sparklines.
 - **Microsoft Teams Integration**: Sends rich Adaptive Cards directly to configured Teams webhook URLs.
 - **Signed Webhook (optional)**: Can also POST every notification as HMAC-signed JSON, e.g. to the optional ISIS Push Site for mobile push notifications (see [Signed webhook](#signed-webhook-push) below).
 - **Dummy Notifier**: Includes a logging-based dummy notifier for testing and development without sending actual webhooks.
@@ -186,7 +186,8 @@ well as to Teams. It's meant for the optional companion
 v2.0.0 or later), but any receiver that checks the signature will work. It also sends
 the daemon's status (beams, instruments, MCR news, health), signed the same way, to the
 URL plus `/status` (e.g. `/ingest/status`), for the push site's Status page: within
-`[DAEMON] status_interval` (5s) of any change, and at least every 30s.
+`[DAEMON] status_interval` (5s) of any change, and at least every 30s. The daily summary
+is sent here as one notification, not a card per beam as in Teams.
 
 The push site is installed on its own; its README covers setting it up, sharing the
 secret with the monitor, and inviting people's phones. With its standard layout, set
@@ -287,7 +288,7 @@ Things to know:
 ### Daemon options
 
 - `-n`, `--notify_current`: Send a notification for the current news immediately on a first start, when there's no saved news yet. Use `--no-notify_current` to disable (default behaviour: wait for new news before notifying). Otherwise the daemon compares against the news it last saw, so news posted while it was stopped is still announced.
-- `-d`, `--dummy`, `--no-dummy`: Use a dummy notifier for testing purposes that logs to the console instead of sending actual webhooks.
+- `-d`, `--dummy`, `--no-dummy`: Use a dummy notifier for testing purposes that logs to the console instead of sending actual webhooks. It logs the daily summary as phones get it: one notification, not Teams' card per target.
 
 For example, to try a configuration without sending anything:
 

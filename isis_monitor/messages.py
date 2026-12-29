@@ -305,6 +305,13 @@ def mcr_news(news_text: str, *, time_now: datetime, url: Optional[str] = None) -
     )
 
 
+def _run_facts(instrument_runs: Dict[str, Tuple[int, float]]) -> List[Tuple[str, str]]:
+    return [
+        (name, f"{runs} run{'s' * (runs != 1)}, {uah:.1f} µA·h" if runs else "no runs")
+        for name, (runs, uah) in instrument_runs.items()
+    ]
+
+
 def daily_summary(
     beam: str,
     *,
@@ -329,10 +336,7 @@ def daily_summary(
         ("Sparkline", sparkline),
         ("Runs in last 24h", str(sum(runs for runs, _ in instrument_runs.values()))),
     ]
-    facts += [
-        (name, f"{runs} run{'s' * (runs != 1)}, {uah:.1f} µA·h" if runs else "no runs")
-        for name, (runs, uah) in instrument_runs.items()
-    ]
+    facts += _run_facts(instrument_runs)
 
     return Notification(
         title=f"{beam} daily summary",
@@ -343,6 +347,33 @@ def daily_summary(
         timestamp=time_now,
         topic="Summary",
         beam=beam,
+    )
+
+
+def combined_daily_summary(days: Dict[str, dict], *, time_now: datetime) -> Notification:
+    """Every beam's daily summary in one notification, for phones. `days[beam]`
+    holds daily_summary()'s arguments. It has no sparklines, which would wrap on a phone."""
+    lines, facts = [], []
+    for beam, day in days.items():
+        trips, coverage_pct, runs = day["trips"], day["coverage_pct"], day["instrument_runs"]
+        if coverage_pct == 0:
+            lines.append(f"{beam}: no data")
+        else:
+            coverage = f" (data for {coverage_pct:.0f}%)" if coverage_pct < 99 else ""
+            lines.append(f"{beam}: {day['uptime_pct']:.0f}% up, {trips} trip{'s' * (trips != 1)}{coverage}")
+            facts.append((f"{beam} longest on", fmt_duration(day["longest_on_streak"])))
+        # Runs can complete while the beam feed is down.
+        if coverage_pct or any(count for count, _ in runs.values()):
+            facts += _run_facts(runs)
+
+    return Notification(
+        title="Daily beam summary",
+        text="\n".join(lines),
+        severity=Severity.GOOD if all(day["uptime_pct"] >= 90 for day in days.values()) else Severity.INFO,
+        emoji="📊",
+        facts=facts,
+        timestamp=time_now,
+        topic="Summary",
     )
 
 

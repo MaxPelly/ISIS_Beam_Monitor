@@ -368,11 +368,13 @@ class NotificationChannel:
     def add_notifier(self, notifier: Notifier):
         self.notifiers.append(notifier)
 
-    def broadcast(self, notification: Notification) -> None:
-        """Queue the notification on every notifier and return straight away."""
+    def broadcast(self, notification: Notification, teams: Optional[bool] = None) -> None:
+        """Queue the notification on every notifier (or with `teams`, only the
+        Teams ones if True, only the others if False) and return straight away."""
         if not self.notifiers:
             logger.debug(f"Channel '{self.name}' has no notifiers configured; skipping broadcast.")
             return
         route = self.route(notification)
         for notifier in self.notifiers:
-            notifier.queue(notification, route)
+            if teams is None or isinstance(notifier, TeamsNotifier) == teams:
+                notifier.queue(notification, route)
