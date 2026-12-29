@@ -331,6 +331,7 @@ class WebhookNotifier(HTTPNotifier):
             "title": n.title,
             "text": n.text,
             "severity": n.severity.value,
+            "urgency": n.urgency,
             "emoji": n.emoji,
             "facts": [list(fact) for fact in n.facts],
             "url": n.url,

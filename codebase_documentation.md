@@ -9,6 +9,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
                            ^
                            │ owner-only Unix socket, newline-delimited JSON, one request per connection
                   isis-monitor config | status | reconnect | stop
+                  (as the daemon's user: deploy/isis-monitor switches to it)
 ```
 
 ## Modules (`isis_monitor/`)
@@ -24,11 +25,20 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - `mcr.py`: `MCRNewsMonitor` polls the MCR news page and backs off when fetches fail.
 - `messages.py`: `Notification`, one pure builder for each event, the shared formatting helpers and `strip_controls`.
 - `notifiers.py`: `TeamsNotifier` sends Adaptive Cards. `WebhookNotifier` sends signed JSON to the push site, retrying for about 2 minutes so that a short site restart doesn't lose any, and drops those queued for over 10 minutes. `NotificationChannel` passes each notification to its notifiers.
-- `status.py`: `build()` makes the status page's payload from `DaemonState`. `StatusPublisher` posts it when it changes (checked every `status_interval`) and at least every 30s, and `render_text()` formats it for `isis-monitor status`.
+- `status.py`: `build()` makes the status page's payload from `DaemonState`. `StatusPublisher` posts it when it changes (checked every `status_interval`) and at least every 30s, `OutageWatch` announces when the site stops taking it and when it's back, and `render_text()` formats it for `isis-monitor status`.
 - `summary.py`: `compute_summary()` and `daily_summary_loop` send the daily uptime card for each target.
 - `storage.py`: `SQLiteStateStore` stores beam samples and snapshots.
 - `config.py`: `AppConfig` and `parse_config()`, which checks all settings before the daemon starts. `editable_settings()` and `update_config_file()` let the daemon read and save the config.
 - `config_editor.py`: the line-based editor behind `isis-monitor config`. Its terminal I/O is injected so tests can script it.
+
+## Deployment (`deploy/`)
+
+The service runs as its own user, `isis-monitor`, from a root-owned `/opt/isis-beam-monitor` (the README's "Running as a service" has the steps).
+
+- `isis-beam-monitor.service`: the systemd unit and its sandbox.
+- `isis-monitor`: the wrapper installed as `/usr/local/bin/isis-monitor`, which runs the venv's `isis-monitor status`, `reconnect`, `config` or `stop` as that user, with the service's config.
+
+`test_deploy.py` checks that these and the README agree.
 
 ## Rules the code relies on
 
@@ -37,7 +47,8 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - **Clean remote text.** Text from PVWS, the MCR feed or webhook replies goes through `messages.strip_controls` before it's shown or logged.
 - **One notification per beam target.** Readers follow TS1, TS2 and Muons separately, so beam cards and daily summaries are never merged.
 - **Startup cards are intentional.** A target's first reading after the daemon starts always sends a card (`startup_status`).
-- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name and MCR news uses "MCR News".
+- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name. MCR news and the push site's outage cards use "MCR News".
+- **The push site's outage cards go only to Teams.** The push notifier would queue them behind the outage they announce. The outage announced is in the snapshot, so a restart neither repeats it nor loses the all-clear.
 - **A run is identified by its run number (`DAE:RUNNUMBER`).** `RunTracker` decides when runs start, end and begin again (an abort keeps the number); `InstrumentTracker`, its listener, sends their cards. A run picked up mid-way or only seen ending gets no new-run card but is still recorded.
 - **A config save restarts the daemon in place.** After a successful `update_config`, `run_daemon` returns `True` and `restart_process()` re-execs the same command (same PID) with `ISIS_MONITOR_RESTARTED=1`. The config `revision` makes a retried save safe.
 - **Failures stay contained.** Each loop catches and logs its own errors and keeps going: reconnects, backoff, retried writes, and the stall check runs separately for each tracker. Each notifier has its own queue and worker, so a slow or failing webhook holds up nothing else. If an exception does escape a loop, the daemon shuts down cleanly rather than continuing half-running.
@@ -45,7 +56,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 ## Checklists
 
 **A new notification type**
-1. Add a builder to `messages.py` that sets `topic` (and `beam` for beam cards). Test it in `test_messages.py`.
+1. Add a builder to `messages.py` that sets `topic` (and `beam` for beam cards), and `urgent` if it should wake a sleeping phone though it's no warning. Test it in `test_messages.py`.
 2. Call it from the monitor or tracker and `broadcast()` it on the right channel. If the routing changes, update `build_channels`.
 3. If it uses a new `topic`, add it to the push site's topics (`BASE_TOPICS` in its `push_site/prefs.py`).
 

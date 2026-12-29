@@ -15,6 +15,7 @@ This is a Python application that monitors the status of the ISIS beam, experime
 - **Dummy Notifier**: Includes a logging-based dummy notifier for testing and development without sending actual webhooks.
 - **Concurrent Execution**: Uses `asyncio` to run beam and news monitors concurrently for real-time responsiveness.
 - **Status**: With `[PUSH] url` set, the push site's Status page shows each beam with its last 24h, each instrument's run and progress towards its notify threshold (µA·h), the MCR news and the daemon's health. `isis-monitor status` prints the same on the host.
+- **Outage Card**: If the push site stops taking the status for 5 minutes, a Teams card, tagged as MCR news, says that phones aren't getting notifications, and another says when they are again (see [Signed webhook](#signed-webhook-push)).
 - **Config Editor**: `isis-monitor config` edits the instruments and notification settings of the running daemon, which validates, saves and restarts itself to apply them.
 
 ## Requirements
@@ -42,11 +43,11 @@ avoids, run the second step without it and with `-v`: pip downloads setuptools.
 Try both steps in a throwaway virtual environment first:
 
 ```bash
-try=$(mktemp -d) && python3 -m venv "$try"
-"$try/bin/pip" install --require-hashes --only-binary :all: -r requirements.txt
-"$try/bin/pip" install --no-deps --no-build-isolation -e .
-"$try/bin/isis-monitor" --version
-rm -r "$try"
+python3 -m venv .venv-try
+.venv-try/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
+.venv-try/bin/pip install --no-deps --no-build-isolation -e .
+.venv-try/bin/isis-monitor --version
+rm -r .venv-try
 ```
 
 ### Development
@@ -106,7 +107,7 @@ Times are in seconds unless the key says minutes.
 | | `mcr_page_url` | blank | URL | Link for an "Open MCR news" button on MCR cards; blank for none. |
 | `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards and the daily summary; blank disables it. |
 | | `experiment_teams_url` | blank | `https://` URL | Teams webhook for every instrument's run and experiment cards; blank disables it. |
-| | `news_teams_url` | blank | `https://` URL | Teams webhook for MCR news cards; blank disables it. |
+| | `news_teams_url` | blank | `https://` URL | Teams webhook for MCR news and the push site's outage cards; blank disables it. |
 | `[PUSH]` | `url` | blank | `http://` or `https://` URL, or `unix:` and a socket's absolute path | Also POST every notification, signed, here, and the status to this URL plus `/status`; blank disables it. `unix:/run/isis-push-site/ingest.sock` posts to `/ingest` over the push site's socket. Plain `http://` to a non-local host is warned about. |
 | | `secret_file` | blank | file of 32 to 4096 characters | The shared signing secret; only the daemon reads it, and a world-readable file is warned about. Unset, the daemon reads systemd's `push-secret` credential (`LoadCredential=` in its unit), which it then needs. |
 | | `timeout` | 2 | 0.5 to 30 | Seconds before each push attempt is abandoned. |
@@ -200,9 +201,11 @@ Each request has an `X-Timestamp` header (Unix seconds) and an `X-Signature` hea
 the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret (the file's contents with
 surrounding whitespace, such as the trailing newline, removed). The body is a JSON
 object (`"v": 1`) holding the notification's `id`, `title`, `text`,
-`severity`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
+`severity`, `urgency`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
 (ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`, the instrument name, `MCR`
-or `Summary`) and `monitor_version`.
+or `Summary`) and `monitor_version`. `urgency` is `high`, to wake a sleeping phone at
+once, for warnings and attention (e.g. a beam going off), a beam coming back on and all
+MCR news, and `normal` for the rest. Push sites before 2.1.0 ignore it and work out the same.
 
 If the receiver can't be reached, or answers 429 or 5xx, the notification is retried
 for about 2 minutes, so a push site restart shorter than that doesn't lose it. A
@@ -210,6 +213,17 @@ longer `Retry-After` in the answer (up to 60s) is waited for. A retry keeps the 
 `id` and is signed afresh. Later notifications queue behind it (100 at most), and one
 that has waited over 10 minutes is dropped with a warning in the log, rather than
 reaching phones as if new.
+
+If the site has taken no status for 5 minutes, a "Push site down" card, sent to Teams as MCR
+news is (to `news_teams_url`, with the `channel` "MCR News"), says why (it can't be reached,
+isn't answering, is failing or refuses the monitor) and since when. The 5 minutes count from
+the first failure. A success or two in between doesn't restart them, but the card waits
+until a minute after the last. "Push site back" follows once the site has taken every status
+for a minute. With a long `status_interval`, either comes with the first status sent after
+that. Restarting the daemon neither repeats the card nor loses the all-clear, but starts the
+5 minutes of an outage not yet announced again. If Teams can't take the "down" card after
+the usual retries, it isn't sent again, but "Push site back" still says since when. Without
+`news_teams_url` there are no cards, only the log's warnings.
 
 ## Status page
 
@@ -231,11 +245,13 @@ isis-monitor --version
 
 The daemon runs the monitors, sends the notifications and keeps the history; the other
 commands talk to it over its `[DAEMON] socket_path`, so they must run as the daemon's
-user with the same config file.
+user with the same config file. For the [service](#running-as-a-service-systemd), the
+installed `isis-monitor` command sees to both: run `isis-monitor status`, `config`,
+`reconnect` or `stop` without a path.
 
 ### Editing the configuration
 
-Run `isis-monitor config path/to/config.ini` to open a numbered menu of the notification settings
+Run `isis-monitor config path/to/config.ini` (for the service, `isis-monitor config`) to open a numbered menu of the notification settings
 (`timezone`, `debounce_seconds`, `stall_minutes`,
 `finish_warning_minutes`, `summary_time`) and the
 instruments (name, notify threshold, beam target, Teams channel). Type a number to edit
@@ -255,11 +271,12 @@ Things to know:
   for every instrument. `beam_target` is only written when it's set; choose `auto` to
   leave it to `CS:INSTLIST`.
 - The daemon's user needs write access to `config.ini` and its directory (for the temporary
-  file and `config.ini.bak`); otherwise saving fails with a write error.
+  file and `config.ini.bak`), as the service's has; otherwise saving fails with a write error.
 - Each restart re-sends the beam "Monitor online" cards, as any daemon start does.
   `-n/--notify_current` is not re-applied on these restarts.
 - Other settings (webhooks, paths, boundaries, …) are still edited by hand; restart the
-  daemon afterwards (`sudo systemctl restart isis-beam-monitor` under systemd, or
+  daemon afterwards (`sudoedit /etc/isis-beam-monitor/config.ini` and
+  `sudo systemctl restart isis-beam-monitor` for the service, or
   `isis-monitor stop path/to/config.ini` and start it again). A later save from the editor
   also applies them, since it re-reads the file first.
 
@@ -276,28 +293,51 @@ isis-monitor daemon config.ini --dummy
 
 ### Running as a service (systemd)
 
-`deploy/isis-beam-monitor.service` runs the daemon in a systemd sandbox where its
-checkout is read-only. It keeps its config in `/etc/isis-beam-monitor` (owned by the
-daemon's user, so `isis-monitor config` can rewrite it), its database in
-`/var/lib/isis-beam-monitor`, its socket and lock in `/run/isis-beam-monitor` and its
-log file, if any, in `/var/log/isis-beam-monitor`; systemd creates the last three. It
-restarts after a crash with backoff, but stays stopped after
-`isis-monitor stop /etc/isis-beam-monitor/config.ini` (run as the daemon's user). Its
-placeholders are `/path/to/ISIS_Beam_Monitor` (the checkout, with the dependencies in a
-venv at `.venv`) and `MONITOR_USER`. Without the push site, delete its
-`LoadCredential=` and `SupplementaryGroups=` lines. To install it, run from the
-checkout as the user the daemon should run as:
+The daemon runs as its own user, `isis-monitor`, in a systemd sandbox that can't see
+`/home`, so a compromise can't reach your files. Its code is a root-owned checkout in
+`/opt/isis-beam-monitor`, which it can't change. Its config is in
+`/etc/isis-beam-monitor` (its own, so `isis-monitor config` can rewrite it), its
+database in `/var/lib/isis-beam-monitor`, its socket and lock in
+`/run/isis-beam-monitor` and its log file, if any, in `/var/log/isis-beam-monitor`;
+systemd creates the last three. It restarts after a crash with backoff, but stays
+stopped after `isis-monitor stop`, until `sudo systemctl start isis-beam-monitor`.
 
-1. Install the code and the config:
+If it runs under your own user now, from before 2.2.0, see
+[Moving from an install under your own user](#moving-from-an-install-under-your-own-user).
+The commands here work in bash and fish. Run them as an account that can use `sudo`,
+and `sudo -v` on its own first, so that no later line is taken for your password.
+
+1. **Install the code** (a release tag, as root, so the daemon can't change it):
    ```bash
-   python3 -m venv .venv
-   .venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
-   .venv/bin/pip install --no-deps --no-build-isolation -e .
-   sudo install -d -m 700 -o "$USER" -g "$USER" /etc/isis-beam-monitor
-   install -m 600 config.ini.example /etc/isis-beam-monitor/config.ini
+   sudo apt install python3-venv   # on Debian/Ubuntu, if venv isn't available yet
+   sudo git clone --branch vX.Y.Z https://github.com/MaxPelly/ISIS_Beam_Monitor /opt/isis-beam-monitor
+   sudo python3 -m venv /opt/isis-beam-monitor/.venv
+   sudo /opt/isis-beam-monitor/.venv/bin/pip install --require-hashes --only-binary :all: -r /opt/isis-beam-monitor/requirements.txt
+   sudo /opt/isis-beam-monitor/.venv/bin/pip install --no-deps --no-build-isolation -e /opt/isis-beam-monitor
+   sudo chmod -R o+rX /opt/isis-beam-monitor   # in case your umask reaches sudo: isis-monitor must read it
+   sudo useradd --system --no-create-home --shell /usr/sbin/nologin isis-monitor
    ```
-2. Fill in `/etc/isis-beam-monitor/config.ini`, putting the daemon's files where the
-   unit lets it write:
+   `pip` runs as root here, which is why it takes the two steps that
+   [Requirements](#requirements) explains and gives a trial of. The rest is from
+   git-clone(1), chmod(1) and useradd(8). Check that the daemon's user can run it, and
+   which Python it uses:
+   ```bash
+   id isis-monitor
+   sudo -u isis-monitor /opt/isis-beam-monitor/.venv/bin/isis-monitor --version
+   readlink -f /opt/isis-beam-monitor/.venv/bin/python
+   ```
+   The last mustn't be under `/home` or `/root`, which the unit hides (`ProtectHome=`,
+   systemd.exec(5)). If it is, make the venv again with the system's Python,
+   `sudo /usr/bin/python3 -m venv --clear /opt/isis-beam-monitor/.venv`, and repeat both
+   `pip` steps and the `chmod`.
+
+2. **Install the config**, the daemon's alone as it holds the webhook URLs (install(1)):
+   ```bash
+   sudo install -d -m 700 -o isis-monitor -g isis-monitor /etc/isis-beam-monitor
+   sudo install -m 600 -o isis-monitor -g isis-monitor /opt/isis-beam-monitor/config.ini.example /etc/isis-beam-monitor/config.ini
+   sudoedit /etc/isis-beam-monitor/config.ini
+   ```
+   Fill it in, putting the daemon's files where the unit lets it write:
    ```ini
    [DAEMON]
    db_path = /var/lib/isis-beam-monitor/beam_monitor.db
@@ -308,37 +348,181 @@ checkout as the user the daemon should run as:
    # Optional: journald has the log too
    file = /var/log/isis-beam-monitor/monitor.log
    ```
-   Moving an existing install? Stop it first and copy its database across, or the
-   daemon starts afresh, without its history or the runs and experiments under way
-   (systemd adopts the directory):
+
+3. **Install the unit and the `isis-monitor` command**, both root's:
    ```bash
-   sudo install -d -m 700 -o "$USER" -g "$USER" /var/lib/isis-beam-monitor
-   cp -p /old/checkout/beam_monitor.db /var/lib/isis-beam-monitor/
+   sudo install -m 644 /opt/isis-beam-monitor/deploy/isis-beam-monitor.service /etc/systemd/system/
+   sudo install -m 755 /opt/isis-beam-monitor/deploy/isis-monitor /usr/local/bin/isis-monitor
    ```
-3. Install the unit and start it:
+   Without the push site, leave `[PUSH] url` unset and delete the unit's lines for it:
    ```bash
-   sed -e "/^#/!s|/path/to/ISIS_Beam_Monitor|$PWD|g" -e "/^#/!s|MONITOR_USER|$USER|g" \
-     deploy/isis-beam-monitor.service | sudo tee /etc/systemd/system/isis-beam-monitor.service
+   sudo sed -i -e '/^LoadCredential=/d' -e '/^SupplementaryGroups=/d' /etc/systemd/system/isis-beam-monitor.service
+   ```
+   Then start it (systemctl(1)):
+   ```bash
    sudo systemctl daemon-reload
-   sudo systemctl enable --now isis-beam-monitor.service
-   sudo systemctl status isis-beam-monitor.service
+   sudo systemctl enable --now isis-beam-monitor
+   systemctl status isis-beam-monitor
+   isis-monitor status
    ```
 
-To upgrade, update the checkout, always run both `pip install` steps again (the second
-alone succeeds even if the dependencies are out of date, which `pip check` reports) and
-restart the daemon:
+`deploy/isis-monitor` runs `status`, `reconnect`, `config` and `stop` with that config,
+from any directory, switching to `isis-monitor` with `sudo`: the daemon answers only its
+own user. `isis-monitor --version` needs no `sudo`. The rest work only while the daemon
+runs, as systemd creates `/run/isis-beam-monitor`. In a shell where a venv with the
+monitor is active, `isis-monitor` is that venv's command instead.
+
+**To upgrade,** check out the new tag, always run both `pip install` steps again (the
+second alone succeeds even if the dependencies are out of date, which `pip check`
+reports), and install the unit and the command again:
 
 ```bash
-git pull
-.venv/bin/pip install --require-hashes --only-binary :all: -r requirements.txt
-.venv/bin/pip install --no-deps --no-build-isolation -e .
-.venv/bin/pip check
+sudo git -C /opt/isis-beam-monitor fetch --tags
+sudo git -C /opt/isis-beam-monitor checkout vX.Y.Z
+sudo /opt/isis-beam-monitor/.venv/bin/pip install --require-hashes --only-binary :all: -r /opt/isis-beam-monitor/requirements.txt
+sudo /opt/isis-beam-monitor/.venv/bin/pip install --no-deps --no-build-isolation -e /opt/isis-beam-monitor
+sudo /opt/isis-beam-monitor/.venv/bin/pip check
+sudo chmod -R o+rX /opt/isis-beam-monitor
+sudo install -m 644 /opt/isis-beam-monitor/deploy/isis-beam-monitor.service /etc/systemd/system/
+sudo install -m 755 /opt/isis-beam-monitor/deploy/isis-monitor /usr/local/bin/isis-monitor
+```
+
+Without the push site, delete the unit's two lines again, as in step 3. Then:
+
+```bash
+sudo systemctl daemon-reload
 sudo systemctl restart isis-beam-monitor
 ```
 
-The commands (`status`, `config`, `stop`) find the daemon through the paths in that
-config, so they work only while it runs under systemd, which creates
-`/run/isis-beam-monitor`.
+To follow the unreleased branch instead, clone with `--branch AI_assisted_main`, or switch
+an existing install to it. Then, at each upgrade, after the `fetch`, run this in place of
+the `checkout` above:
+
+```bash
+sudo git -C /opt/isis-beam-monitor checkout --detach origin/AI_assisted_main
+```
+
+A plain `checkout AI_assisted_main` stays on the commit the local branch was at
+(git-checkout(1)). `sudo git -C /opt/isis-beam-monitor log -1 --oneline` shows what's installed.
+
+#### Moving from an install under your own user
+
+Before 2.2.0 the daemon ran as your own user, from a checkout in your home directory.
+Run these from that account. Everything new is built before the daemon is stopped, as
+the push site (2.2.0 or later) tells phones "Monitor offline" once it has heard nothing
+for 5 minutes: read steps 3 and 4 through first, then do them together.
+
+1. **Check what the old install uses:**
+   ```bash
+   sudo -v
+   ```
+   ```bash
+   systemctl cat isis-beam-monitor
+   sudo grep -nEi '^ *(db_path|socket_path|lock_file|file|secret_file) *[=:]' /etc/isis-beam-monitor/config.ini
+   ```
+   - `systemctl cat` (systemctl(1)) should show one file,
+     `/etc/systemd/system/isis-beam-monitor.service`, with
+     `/etc/isis-beam-monitor/config.ini` in its `ExecStart=`. A second file is a drop-in,
+     which would change the new unit too: remove any `User=`, `ExecStart=`,
+     `WorkingDirectory=` or `ProtectHome=` from it in step 4.
+   - The paths should be those in step 2 of the fresh install. One that's relative, or not
+     set, is in `/etc/isis-beam-monitor` and keeps working. One in your home directory
+     or the old checkout won't, as the new unit hides `/home`, and nothing outside the
+     directories above can be written. In step 4, before starting the daemon, copy such
+     a file (the database, above all) to the standard place and set that path with
+     `sudoedit /etc/isis-beam-monitor/config.ini`.
+   - `secret_file` should be unset, the unit giving the daemon the push site's secret. For
+     another receiver, copy the secret into `/etc/isis-beam-monitor` in step 4, before the
+     `chown`.
+2. **Install the new code and user** with step 1 of the fresh install above, and its checks,
+   while the old daemon runs on. Go on only once
+   `sudo -u isis-monitor /opt/isis-beam-monitor/.venv/bin/isis-monitor --version` works and
+   `readlink` shows a Python outside `/home` and `/root`.
+3. **Stop the daemon, and keep a copy** of the old unit, config and database, root's alone
+   (cp(1); `-a` keeps the owners). First, on its own:
+   ```bash
+   sudo -v
+   ```
+   Then this, once only. Repeated after step 4, it would replace the saved unit with the new
+   one:
+   ```bash
+   sudo install -d -m 700 /root/isis-monitor-before-move
+   sudo systemctl stop isis-beam-monitor
+   sudo cp -a /etc/systemd/system/isis-beam-monitor.service /root/isis-monitor-before-move/
+   sudo cp -a /etc/isis-beam-monitor /root/isis-monitor-before-move/etc
+   sudo cp -a /var/lib/isis-beam-monitor /root/isis-monitor-before-move/lib
+   sudo ls -R /root/isis-monitor-before-move
+   ```
+   The last should list the unit, `config.ini` and `beam_monitor.db`.
+4. **Hand over the config, install the unit and the command, and start:**
+   ```bash
+   sudo chown -Rh isis-monitor: /etc/isis-beam-monitor
+   sudo install -m 644 /opt/isis-beam-monitor/deploy/isis-beam-monitor.service /etc/systemd/system/
+   sudo install -m 755 /opt/isis-beam-monitor/deploy/isis-monitor /usr/local/bin/isis-monitor
+   ```
+   Without the push site, delete the unit's two lines as in step 3 of the fresh install. Then:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl start isis-beam-monitor
+   ```
+   chown(1): `isis-monitor:` sets the group too, and `-h` leaves the target of a symbolic
+   link alone. `/var/lib/isis-beam-monitor` and `/var/log/isis-beam-monitor` need no
+   `chown`: when a unit starts and either belongs to another user, systemd changes the owner
+   of it and everything in it (systemd.exec(5), under `RuntimeDirectory=`,
+   `StateDirectory=`). If the directory already has the right owner, it leaves what's
+   inside alone, so don't change only the directory yourself. If any of this step fails, roll
+   back as below rather than starting again from step 3.
+5. **Check it:**
+   ```bash
+   systemctl show -p User -p ProtectHome isis-beam-monitor
+   isis-monitor status
+   sudo ls -l /etc/isis-beam-monitor /var/lib/isis-beam-monitor
+   sudo -u isis-monitor ls ~
+   ```
+   - `systemctl show` gives `User=isis-monitor` and `ProtectHome=yes`.
+   - The status shows each beam's last 24 hours, with a gap only for the stop, and the runs
+     that were under way.
+   - The files are `isis-monitor`'s.
+   - `ls ~`, which your shell makes your own home directory, must fail with "Permission
+     denied". If it lists your files, your home directory is open to every user on the
+     server: `chmod o-rx ~` closes it (chmod(1)).
+   - A save still restarts the daemon: change a setting in `isis-monitor config` (e.g.
+     `finish_warning_minutes`), save, and `journalctl -u isis-beam-monitor -n 20` shows
+     "restarting daemon" and then "starting". Change it back the same way.
+   - With the push site and `news_teams_url` set, the outage cards work: `sudo systemctl stop
+     isis-push-site`, wait 6 minutes for "Push site down" in Teams, then `sudo systemctl start isis-push-site`, and
+     "Push site back" comes within 2 minutes. Phones get nothing while it's stopped.
+
+From then on use `isis-monitor status` and so on, without a config path: the old checkout's
+`.venv/bin/isis-monitor` can't read the config or reach the daemon from your account. Keep
+that checkout until you're sure you won't roll back, as the old unit runs from it. Then
+delete it, and the copy, whose config holds your webhook URLs, with
+`sudo rm -r /root/isis-monitor-before-move` (rm(1)).
+
+**To roll back,** from the same account, first on its own:
+
+```bash
+sudo -v
+```
+
+Then:
+
+```bash
+sudo systemctl stop isis-beam-monitor
+sudo install -m 644 /root/isis-monitor-before-move/isis-beam-monitor.service /etc/systemd/system/
+sudo chown -Rh "$USER": /etc/isis-beam-monitor
+sudo rm /usr/local/bin/isis-monitor
+sudo systemctl daemon-reload
+sudo systemctl start isis-beam-monitor
+systemctl show -p User -p ProtectHome isis-beam-monitor
+```
+
+The last should show your user and `ProtectHome=read-only`. systemd changes the owner of the
+database and log back in the same way, and 2.1.1 can use the database as 2.2.0 leaves it,
+so the copy of it is only for a database that's damaged. If you changed any paths in step 4,
+change them back with `sudoedit` before the start. `/opt/isis-beam-monitor` and the
+`isis-monitor` user do nothing by themselves, so they can stay for the next try, which needs
+only steps 3 to 5, once `/root/isis-monitor-before-move` is deleted.
 
 ### Troubleshooting
 
@@ -346,8 +530,9 @@ config, so they work only while it runs under systemd, which creates
 - **`Configuration error: …`**: the named setting is missing or out of range; see the [configuration reference](#configuration-reference).
 - **`[DAEMON] socket_path … is longer than a Unix socket path can be`**: Unix socket paths are limited to 107 bytes, and a relative `socket_path` is made absolute from the config file's directory, so a config in a deep directory can exceed it. Set a shorter absolute `socket_path`.
 - **`Lock file already held`**: another daemon is running with this config (or another config shares its `lock_file`).
-- **`No answer from the daemon`**: check the daemon is running, and that the command runs as the daemon's user (it refuses any other, even root, e.g. `sudo -u MONITOR_USER /path/to/ISIS_Beam_Monitor/.venv/bin/isis-monitor status /etc/isis-beam-monitor/config.ini`) with the same config file.
-- **No live updates**: check the log for PVWS or MCR news errors; `isis-monitor reconnect path/to/config.ini` forces a reconnect.
+- **`No answer from the daemon`**: check the daemon is running, and that the command runs as the daemon's user (it refuses any other, even root) with the same config file. For the service, use the installed `isis-monitor status`, which sees to both.
+- **`Configuration error: Could not read … config.ini` from your own account**: the service's config is readable only by `isis-monitor`. Use the installed `isis-monitor`, not a checkout's `.venv/bin/isis-monitor`; `type -a isis-monitor` shows which you're running.
+- **No live updates**: check the log for PVWS or MCR news errors; `isis-monitor reconnect` (by hand, with the config's path) forces a reconnect.
 
 ## Releases
 

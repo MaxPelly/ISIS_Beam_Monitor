@@ -70,6 +70,13 @@ class Notification:
     topic: str = ""  # what it's about, for subscribers filtering it: a beam target,
                      # an instrument name, "MCR" or "Summary"
     beam: str = ""  # the beam target (e.g. "Muons") of beam cards and summaries
+    urgent: bool = False  # worth waking a phone for whatever its severity (see urgency)
+
+    @property
+    def urgency(self) -> str:
+        """The Web Push urgency the push site sends it with: "high" wakes a
+        sleeping phone at once, "normal" may wait for its next wake-up."""
+        return "high" if self.urgent or self.severity in (Severity.WARNING, Severity.ATTENTION) else "normal"
 
     def _parts(self) -> List[str]:
         parts = [f"{self.emoji} {self.title}".strip(), self.text]
@@ -142,6 +149,7 @@ def beam_change(
         timestamp=time_now,
         topic=beam,
         beam=beam,
+        urgent=prev_state == "off",  # the beam's back
     )
 
 
@@ -293,6 +301,7 @@ def mcr_news(news_text: str, *, time_now: datetime, url: Optional[str] = None) -
         url_label="Open MCR news",
         timestamp=time_now,
         topic="MCR",
+        urgent=True,
     )
 
 
@@ -356,6 +365,29 @@ def experiment_finished(
         ],
         timestamp=time_now,
         topic=instrument,
+    )
+
+
+def push_site_down(reason: str, *, phones: str, since: datetime, time_now: datetime) -> Notification:
+    """Only for Teams: the push site can't pass on its own outage."""
+    return Notification(
+        title="Push site down",
+        text=f"{phones} getting notifications: {reason}. Teams still is.",
+        severity=Severity.WARNING,
+        emoji="⚠️",
+        facts=[("Since", fmt_time(since))],
+        timestamp=time_now,
+    )
+
+
+def push_site_back(*, since: datetime, until: datetime, time_now: datetime) -> Notification:
+    return Notification(
+        title="Push site back",
+        text="Phones are getting notifications again. They may have missed some.",
+        severity=Severity.GOOD,
+        emoji="✅",
+        facts=[("Down since", fmt_time(since)), ("Down for", fmt_duration(until - since))],
+        timestamp=time_now,
     )
 
 

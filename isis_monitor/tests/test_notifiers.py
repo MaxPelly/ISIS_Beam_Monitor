@@ -130,11 +130,12 @@ async def test_webhook_notifier_posts_signed_json():
     payload = json.loads(body)
     assert payload["v"] == 1 and payload["id"]
     assert payload["title"] == "PEARL: New run started" and payload["text"] == "Run 2 ?"  # a lone surrogate
-    assert payload["severity"] == "good"
+    assert payload["severity"] == "good" and payload["urgency"] == "normal"
     assert payload["facts"] == [["Duration", "1h 0m"]]
     assert payload["timestamp"] == "2026-01-02T03:04:00+00:00"
     assert payload["topic"] == "PEARL" and payload["monitor_version"] == __version__
     assert "summary" not in payload and "channel" not in payload  # the site doesn't use them
+    assert notifier._create_payload(Notification("t", "", Severity.WARNING), "")["urgency"] == "high"
 
 
 async def test_webhook_notifier_retries_with_the_same_id(no_retry_delay, caplog):
