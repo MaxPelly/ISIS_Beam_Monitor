@@ -14,7 +14,6 @@ from datetime import datetime, timezone
 from typing import Dict, Iterable, List, Optional
 
 from isis_monitor import __version__
-from isis_monitor.config import BEAM_NAMES
 from isis_monitor.daemon_state import HISTORY_WINDOW, MCR_NEWS_PLACEHOLDER, DaemonState
 from isis_monitor.messages import get_timezone, sparkline_chars
 
@@ -84,13 +83,15 @@ def build(state: DaemonState, since: Dict[str, Optional[datetime]], interval_s: 
     """The status now. `since` is when each beam's power last changed."""
     now = now or datetime.now(timezone.utc)
     beams = []
-    for name in BEAM_NAMES:
+    for target in state.beams:
+        name = target.name
         beam = state.beam_states[name]
         known = beam["power"] != "unknown"
         beams.append({
             "name": name,
             "current": _number(float(beam["current"])) if known else None,
             "power": _text(beam["power"], SHORT),
+            "unit": target.unit,
             "since": _iso(since.get(name)) if known else None,
             "history": _history(state.history[name], now),
         })
@@ -152,7 +153,8 @@ def render_text(status: dict, columns: int = 0) -> str:
 
     head = [f"ISIS Beam Monitor v{status['monitor_version']}", f"at {local(status['generated_at'], '%a %d %b %H:%M:%S')}"]
     health = "(" + ", ".join(f"{k} {v}" for k, v in status["health"].items()) + ")"
-    beams = [(b["name"], number(b["current"]), b["power"], f"since {local(b['since'])}" if b["since"] else "",
+    # An older daemon, still running, sends no unit
+    beams = [(b["name"], number(b["current"]), b.get("unit", "µA"), b["power"], f"since {local(b['since'])}" if b["since"] else "",
               [v for v, _ in b["history"]["values"]]) for b in status["beams"]]
     instruments = []
     for inst in status["instruments"]:
@@ -163,8 +165,9 @@ def render_text(status: dict, columns: int = 0) -> str:
     news_head, news = f"MCR news{seen}:", status["mcr"]["news"] or "(none yet)"
 
     lines = [f"{' '.join(head)} {health}", ""]
-    for name, current, power, since, values in beams:
-        lines.append(f"{name:<6}{current:>7} µA  {power:<8}{since:<13}{_spark(values, len(values) or 1)}".rstrip())
+    longest = max(len(name) for name, *_ in beams)
+    for name, current, unit, power, since, values in beams:
+        lines.append(f"{name:<{longest}} {current:>7} {unit}  {power:<8}{since:<13}{_spark(values, len(values) or 1)}".rstrip())
     width = max([12] + [len(name) + 2 for name, *_ in instruments])
     lines += ["", f"{'Instrument':<{width}}{'Beam':<6}{'Run':<10}{'State':<11}{'µA·h':>13}  Title"]
     for name, beam, run, state, counts, title in instruments:
@@ -176,8 +179,8 @@ def render_text(status: dict, columns: int = 0) -> str:
 
     inner = columns - 2  # less the indent under an instrument's name
     lines = _flow(head, columns) + _flow(re.split("(?<=,) ", health), columns) + [""]
-    for name, current, power, since, values in beams:
-        lines += _flow([f"{name:<5} {current:>5} µA", f"{power:<7}", since], columns)
+    for name, current, unit, power, since, values in beams:
+        lines += _flow([f"{name:<{longest}} {current:>5} {unit}", f"{power:<7}", since], columns)
         lines += filter(None, [_spark(values, columns)])
     lines.append("")
     for name, beam, run, state, counts, title in instruments:

@@ -70,12 +70,14 @@ def beam_name(value: str) -> Optional[str]:
 
 @dataclass(frozen=True)
 class BeamTargetConfig:
-    """One beam target, from a `[BEAM:<NAME>]` section."""
-    name: str  # one of BEAM_NAMES
-    pv: str  # its beam current, in µA
-    # Power cutoffs in µA: off at or below the first; low below the second;
+    """One beam target, from a `[BEAM:<NAME>]` section (which can't set unit or feed)."""
+    name: str
+    pv: str  # its beam current
+    # Power cutoffs, in `unit`: off at or below the first; low below the second;
     # medium below the third; else high.
     boundaries: Tuple[float, float, float]
+    unit: str = "µA"
+    feed: str = "beam"  # the DaemonState.health entry of the feed it's read from
 
 
 DEFAULT_BEAMS = (
