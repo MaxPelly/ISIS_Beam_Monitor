@@ -1,0 +1,28 @@
+#!/bin/sh
+# The monitor's commands, run as the daemon's user from any directory and any
+# account that may sudo to it (root or a sudoer), as the daemon answers only
+# its own user:
+#   isis-monitor status [--json]
+#   isis-monitor reconnect
+#   isis-monitor config
+#   isis-monitor stop         (sudo systemctl start isis-beam-monitor starts it again)
+# For the README's layout as is; install it at /usr/local/bin/isis-monitor,
+# owned by root and not writable by anyone else:
+#   sudo install -m 755 deploy/isis-monitor /usr/local/bin/isis-monitor
+set -eu
+monitor=/opt/isis-beam-monitor
+config=/etc/isis-beam-monitor/config.ini
+user=isis-monitor
+
+case "${1:-}" in
+    status|reconnect|config|stop) ;;
+    *) echo "usage: isis-monitor status [--json]|reconnect|config|stop (add --help for a command's options)" >&2; exit 2 ;;
+esac
+
+if [ "$(id -un)" != "$user" ]; then
+    exec sudo -u "$user" -- "$0" "$@"
+fi
+cd "$monitor"  # as it may not be able to read the caller's directory
+command=$1
+shift
+exec "$monitor/.venv/bin/isis-monitor" "$command" "$config" "$@"

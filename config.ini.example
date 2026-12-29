@@ -2,7 +2,8 @@
 # README.md's "Configuration reference" has the same settings as a table.
 # Commented-out settings show their defaults, or an example where the default is
 # blank (unset). A blank number means its default;
-# relative paths are relative to this file's directory. Instruments and
+# relative paths are relative to this file's directory; the README's "Running as a
+# service" gives the paths to set for the systemd unit. Instruments and
 # [NOTIFICATIONS] can also be edited with `isis-monitor config`, which rewrites
 # this file without its comments (keeping the old one as config.ini.bak).
 

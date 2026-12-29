@@ -9,6 +9,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
                            ^
                            │ owner-only Unix socket, newline-delimited JSON, one request per connection
                   isis-monitor config | status | reconnect | stop
+                  (as the daemon's user: deploy/isis-monitor switches to it)
 ```
 
 ## Modules (`isis_monitor/`)
@@ -29,6 +30,15 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - `storage.py`: `SQLiteStateStore` stores beam samples and snapshots.
 - `config.py`: `AppConfig` and `parse_config()`, which checks all settings before the daemon starts. `editable_settings()` and `update_config_file()` let the daemon read and save the config.
 - `config_editor.py`: the line-based editor behind `isis-monitor config`. Its terminal I/O is injected so tests can script it.
+
+## Deployment (`deploy/`)
+
+The service runs as its own user, `isis-monitor`, from a root-owned `/opt/isis-beam-monitor` (the README's "Running as a service" has the steps).
+
+- `isis-beam-monitor.service`: the systemd unit and its sandbox.
+- `isis-monitor`: the wrapper installed as `/usr/local/bin/isis-monitor`, which runs the venv's `isis-monitor status`, `reconnect`, `config` or `stop` as that user, with the service's config.
+
+`test_deploy.py` checks that these and the README agree.
 
 ## Rules the code relies on
 
