@@ -113,7 +113,6 @@ ALL_BUILDERS = [
                  Severity.WARNING, "⚠️", "PEARL", "", ["17m", "TS1"], id="stalled"),
     pytest.param(lambda: mcr_news("Machine update.", time_now=DT), "MCR News", Severity.INFO, MCR_NEWS_EMOJI,
                  "MCR", "", ["Machine update."], id="mcr_news"),
-    # display_name doubles as the channel label here
     pytest.param(lambda: daily_summary("TS1", **SUMMARY), "TS1 daily summary", Severity.GOOD, "📊",
                  "Summary", "TS1", ["95% uptime"], id="daily_summary"),
 ]
@@ -249,14 +248,6 @@ def test_daily_summary_builder_facts():
     assert facts[:2] == [("Uptime", "95%"), ("Data coverage", "62%")]
 
 
-def site_urgency(n):
-    """What push site 2.x works out for itself without an `urgency` (its push.push_urgency)."""
-    if (n.severity.value in ("warning", "attention") or n.topic == "MCR"
-            or (n.topic in ("TS1", "TS2", "Muons") and " off → " in n.title)):
-        return "high"
-    return "normal"
-
-
 HOUR = timedelta(hours=1)
 
 
@@ -278,8 +269,9 @@ HOUR = timedelta(hours=1)
       for news in ("update", "beam back", "fault", "shutdown")),
     *(pytest.param(daily_summary("TS1", **kw(SUMMARY, uptime_pct=pct)), "normal", id=f"summary, {pct}%") for pct in (5, 95)),
 ])
-def test_urgency_is_what_the_push_site_would_work_out(n, urgency):
-    assert n.urgency == site_urgency(n) == urgency
+def test_urgency(n, urgency):
+    """As push sites before 2.1.0 work out for themselves."""
+    assert n.urgency == urgency
 
 
 @pytest.mark.parametrize("code, phones, why", [
