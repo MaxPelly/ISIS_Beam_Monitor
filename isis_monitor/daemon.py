@@ -309,7 +309,7 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     beam_teams = next((n for n in beam_channel.notifiers if isinstance(n, TeamsNotifier)), None)
 
     async def announce_outage(notification: Notification) -> None:
-        logger.info(f"Push site outage: {notification.to_summary()}")
+        logger.info(f"Telling Teams: {notification.to_summary()}")
         beam_teams.queue(notification, beam_channel.name)
 
         def _save(snap):

@@ -355,6 +355,21 @@ async def test_a_restart_neither_repeats_an_outage_nor_loses_the_all_clear():
     assert await replay(watch, cards, every(5, 990, 1300, 0)) == [(1290, DOWN)]
 
 
+async def test_the_cards_give_the_first_failure_and_the_first_success_not_when_they_were_sent():
+    state = DaemonState()
+    watch, cards = watch_of(state)
+    with patch("isis_monitor.status.datetime") as clock:
+        for at, code in every(5, 0, 345, 0) + every(5, 345, 410, 204):
+            clock.now.return_value = NOW + timedelta(seconds=at)
+            await watch.result(code, T + at)
+            if at == 340:
+                assert state.push_down_since == NOW
+    down, back = cards
+    assert (down.timestamp, down.facts) == (NOW + timedelta(seconds=300), [("Since", "Tue 13 Oct 13:00")])
+    assert back.timestamp == NOW + timedelta(seconds=405)
+    assert back.facts == [("Down since", "Tue 13 Oct 13:00"), ("Down for", "5m")]  # 5m 45s
+
+
 @pytest.mark.parametrize("code, phones, why", [
     (UNREACHABLE, "Phones aren't", "can't be reached"),
     (NO_ANSWER, "Phones aren't", "isn't answering"),
@@ -386,3 +401,12 @@ async def test_the_publisher_tells_the_watch_how_each_send_went():
             await publisher.publish(T + 10)
             await publisher.publish(T + 15)  # unchanged, so not sent
     assert [c.args for c in watch.result.await_args_list] == [(UNREACHABLE, T), (NO_ANSWER, T + 5), (204, T + 10)]
+
+
+async def test_a_failing_watch_is_logged_and_doesnt_stop_publishing(caplog):
+    watch = MagicMock(result=AsyncMock(side_effect=RuntimeError("bug")))
+    publisher = StatusPublisher("http://x/ingest", SECRET, lambda: {"n": 1}, 5, MagicMock(), watch=watch)
+    with patch.object(publisher, "_send", AsyncMock(return_value=503)) as send:
+        for now in (T, T + 5):
+            await publisher.publish(now)
+    assert send.await_count == 2 and caplog.text.count("Failed to watch for a push site outage") == 2

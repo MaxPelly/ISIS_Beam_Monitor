@@ -543,12 +543,12 @@ async def test_teams_hears_of_a_push_site_outage_and_its_end_across_a_restart(tm
 
 @pytest.mark.parametrize("dummy, teams, push, kept", [
     (False, True, False, False),  # [PUSH] removed: the outage is over, unannounced
-    (False, False, True, False),  # no beam webhook to tell
+    (False, False, True, False),  # no beam webhook to tell of it, nor of the failures now
     (True, True, True, True),  # a dry run changes nothing
 ])
 async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(tmp_path, dummy, teams, push, kept):
     _save_outage(tmp_path)
-    async with outage_site(204) as site:
+    async with outage_site(503) as site:
         config = app_config(tmp_path, beam_teams_url=site.url("/teams") if teams else "",
                             push_url=site.url("/ingest") if push else "", push_secret=b"s" * 32, status_interval=0.01)
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):

@@ -170,11 +170,9 @@ class OutageWatch:
         since = self._state.push_down_since
         if 200 <= code < 300 or code == 409:  # 409: up, but its last status is newer
             self._taking, self._taken_at = self._taking or (now, time_now), now
-            if steady:
-                self._failing = None
-                if since:
-                    self._state.push_down_since = None
-                    await self._announce(push_site_back(since=since, until=self._taking[1], time_now=time_now))
+            if steady and since:
+                self._state.push_down_since = None
+                await self._announce(push_site_back(since=since, until=self._taking[1], time_now=time_now))
             return
         if self._failing is None or steady:
             self._failing = now, time_now
@@ -242,7 +240,10 @@ class StatusPublisher:
                            "its Status page shows the monitor offline")
             self._unheard = True
         if self.watch:
-            await self.watch.result(code, now)
+            try:
+                await self.watch.result(code, now)
+            except Exception:  # a bug: logged, and the status still goes out
+                logger.exception("Failed to watch for a push site outage")
 
     def _took(self, status: int) -> None:
         """Warns once when the site starts refusing the status (e.g. 400 for one it

@@ -56,10 +56,18 @@ def test_the_wrapper_runs_the_venvs_command_as_the_daemons_user(installed, tmp_p
 
 
 @pytest.mark.parametrize("sh", SHELLS)
-@pytest.mark.parametrize("args", [[], ["daemon"], ["--help"], ["--version"], ["status; id"], [""]])
+@pytest.mark.parametrize("args", [[], ["daemon"], ["-v"], ["status; id"], [""]])
 def test_the_wrapper_refuses_anything_else_before_sudo(installed, sh, args):
     run = installed(sh, *args, user="max")
     assert (run.returncode, run.stdout) == (2, "") and run.stderr.startswith("usage: isis-monitor status")
+
+
+@pytest.mark.parametrize("sh", SHELLS)
+def test_the_wrapper_gives_its_version_and_usage_without_sudo(installed, sh):
+    assert installed(sh, "--version", user="max").stdout == f"{os.getcwd()}\n<--version>"  # no config
+    for flag in ("-h", "--help"):
+        run = installed(sh, flag, user="max")
+        assert (run.returncode, run.stderr) == (0, "") and run.stdout.startswith("usage: isis-monitor status")
 
 
 def test_the_unit_wrapper_and_readme_agree():
@@ -83,7 +91,7 @@ def test_the_unit_wrapper_and_readme_agree():
 
 @pytest.mark.parametrize("sh", [shell("bash"), shell("fish")])
 def test_the_readmes_commands_parse_in_either_shell(sh):
-    """fish has no VAR=value assignments or heredocs, and only from 3.4 $(...)."""
+    """fish -n refuses a bare VAR=value and a heredoc, but not `VAR=value command`, nor $(...), which fish before 3.4 lacks."""
     blocks = [re.sub(r"^ +", "", b, flags=re.M) for b in re.findall(r"^ *```bash\n(.*?)^ *```$", SECTION, re.M | re.S)]
     assert len(blocks) > 10
     for block in blocks:
