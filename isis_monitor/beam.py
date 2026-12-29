@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_CHECK_INTERVAL = 60.0
 BEAM_MAX_BACKOFF = 300.0  # longest wait between retries of a persistent connection problem
+MAX_CURRENT = 1e6  # a reading this high (in the beam's unit) is junk, and could overflow the daily summary's averages
 NO_READING_AFTER = timedelta(minutes=1)  # connected this long, a beam with no reading yet is warned of
 
 
@@ -271,13 +272,13 @@ class BeamMonitor:
     @staticmethod
     def _parse_current(value: Any) -> Optional[float]:
         """The beam current, or None for NaN (PVWS's "no value yet"), None or
-        junk, which must not be read as the beam going off. A current can't be
+        junk (including MAX_CURRENT or more), which must not be read as the beam going off. A current can't be
         negative, only the sensor's noise around 0, so that's 0."""
         try:
             val = float(value)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):  # the last from e.g. a 400-digit integer
             return None
-        return max(0.0, val) if math.isfinite(val) else None  # in this order, -0.0 gives 0.0
+        return max(0.0, val) if math.isfinite(val) and val < MAX_CURRENT else None  # in this order, -0.0 gives 0.0
 
     @staticmethod
     def _get_power_label(beam_uA: float, boundaries: tuple) -> str:
@@ -378,7 +379,7 @@ class BeamMonitor:
         for bt in self.targets:
             if not self.beams[bt.name].power and bt.name not in self._no_reading_warned:
                 self._no_reading_warned.add(bt.name)
-                logger.warning(f"{bt.name}: no reading from PV {bt.pv} a minute after connecting; "
+                logger.warning(f"{bt.name}: no reading from PV {bt.pv} over a minute after connecting; "
                                f"check [BEAM:{bt.name}] pv")
 
     def request_reconnect(self) -> Optional[bool]:

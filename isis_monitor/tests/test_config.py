@@ -255,6 +255,7 @@ def test_beam_sections_override_the_defaults(tmp_path):
 def test_diamonds_beam_is_watched_only_with_its_url(tmp_path, url, section, diamond):
     config = load_config(_write(tmp_path, f"isis_websocket_url = wss://x\ndiamond_websocket_url = {url}\n{section}"))
     assert config.diamond_websocket_url == url
+    assert DIAMOND_BEAM.boundaries == (1.0, 100.0, 240.0)
     assert config.beams == (*DEFAULT_BEAMS, *([diamond] if url else []))
     assert config.warnings == []
 

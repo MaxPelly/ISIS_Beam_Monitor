@@ -74,7 +74,8 @@ def test_parse_current_and_power_labels(mock_config, mock_channels):
     assert m._parse_current(0) == 0.0
     for noise in (-0.0045, "-9.1E-4", -0.0):  # not "-0.0" on the page or cards
         assert str(m._parse_current(noise)) == "0.0"
-    for junk in ("NaN", "nan", "inf", "bad_string", None):
+    assert m._parse_current(999_999) == 999_999.0
+    for junk in ("NaN", "nan", "inf", "bad_string", None, 1e6, 1e308, 10**400):
         assert m._parse_current(junk) is None
 
     assert m._get_power_label(-5, TS1) == "off"
@@ -88,7 +89,7 @@ def test_parse_current_and_power_labels(mock_config, mock_channels):
     assert m._get_power_label(30, TS2) == "high"
 
 
-@pytest.mark.parametrize("junk", ["NaN", None, "bad_string"])
+@pytest.mark.parametrize("junk", ["NaN", None, "bad_string", 1e308, pytest.param(10**400, id="huge")])
 async def test_unreadable_beam_current_is_unknown_not_off(mock_config, mock_channels, junk):
     """E.g. PVWS's NaN before a PV has a value: no "beam off" card or sample.
     Unknown isn't sampled into the history, so a dead PV doesn't count as uptime."""
@@ -595,7 +596,21 @@ async def test_a_beam_with_no_reading_after_a_minute_is_warned_of_once(mock_conf
     m._warn_of_missing_readings(T0 + timedelta(seconds=60))
     m._warn_of_missing_readings(T0 + timedelta(seconds=120))
     assert [r.getMessage() for r in caplog.records] == [
-        f"{bt.name}: no reading from PV {bt.pv} a minute after connecting; check [BEAM:{bt.name}] pv" for bt in silent]
+        f"{bt.name}: no reading from PV {bt.pv} over a minute after connecting; check [BEAM:{bt.name}] pv" for bt in silent]
+
+
+async def test_the_minute_without_a_reading_counts_from_the_latest_connection(mock_config, mock_channels, caplog):
+    async with FakePVWS() as server:
+        _isis, diamond = with_diamond(mock_config, mock_channels, server.url)
+        async with running(diamond):
+            await wait_until(lambda: diamond._current_ws is not None)
+            first = diamond._connected_at
+            diamond.request_reconnect()
+            await wait_until(lambda: server.connections == 2 and diamond._current_ws is not None)
+            diamond._warn_of_missing_readings(first + timedelta(seconds=60))
+            assert "no reading" not in caplog.text
+            diamond._warn_of_missing_readings(diamond._connected_at + timedelta(seconds=60))
+            assert "no reading" in caplog.text
 
 
 async def test_the_missing_reading_check_runs_in_the_loop(mock_config, mock_channels, caplog):

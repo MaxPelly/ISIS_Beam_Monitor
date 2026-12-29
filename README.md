@@ -133,7 +133,7 @@ Times are in seconds unless the key says minutes.
 | | `beam_target` | from `CS:INSTLIST` | `TS1`, `TS2`, `Muons` (any case; `Muon` too) | The beam reported on run cards and checked before stall warnings. Unset, it's the instrument's target station from `CS:INSTLIST`, else `[PVS] instrument_target`. |
 | | `channel` | `experiment` | `experiment`, `instrument` (any case) | The Teams payload `channel` of its cards: "Experiment Updates", or the instrument's name. |
 | `[BEAM:<NAME>]` | `pv` | `AC:TS1:BEAM:CURR`, `AC:TS2:BEAM:CURR`, `AC:MUON:BEAM:CURR`; Diamond `SR-DI-DCCT-01:SIGNAL` | PV name, different for each beam | The beam's current, in µA (Diamond's in mA). |
-| | `boundaries` | TS1 `0, 50, 140`; TS2 `0, 10, 30`; Muons `0, 2, 5`; Diamond `1, 100, 200` | 3 finite numbers, in increasing order (equal allowed) | Power cutoffs in µA (Diamond's in mA): off at or below the first, low below the second, medium below the third, else high. |
+| | `boundaries` | TS1 `0, 50, 140`; TS2 `0, 10, 30`; Muons `0, 2, 5`; Diamond `1, 100, 240` | 3 finite numbers, in increasing order (equal allowed) | Power cutoffs in µA (Diamond's in mA): off at or below the first, low below the second, medium below the third, else high. |
 
 `<NAME>` in `[INSTRUMENT:<NAME>]` may contain letters, digits, `_` and `-` and is
 upper-cased; each instrument appears once. `[BEAM:<NAME>]` is `TS1`, `TS2`, `Muons` or
@@ -183,7 +183,8 @@ card shows an auto target as e.g. "60.5 / 60 µA·h (auto)", and `status` as "�
 ### Diamond's beam
 
 To watch Diamond Light Source's stored beam as well as ISIS's, upgrade the push site
-first (see its README), as an older one refuses a status with a fourth beam. Then set
+first (see its README). 2.3.0 and older refuse a status with a fourth beam: their Status
+section stops updating, and phones are told the monitor is offline. Then set
 
 ```ini
 [DATA]
@@ -197,6 +198,8 @@ opts in to them on the push site, which offers the topic once it has received on
 losing it doesn't affect ISIS's beams.
 
 To stop watching it, blank the URL and restart. Do that before going back to an older push site.
+Before going back to monitor 2.3.0 or older, remove any `[BEAM:Diamond]` section too, as it
+won't start with one.
 
 ### Signed webhook (`[PUSH]`)
 
@@ -444,7 +447,7 @@ A plain `checkout AI_assisted_main` stays on the commit the local branch was at
 - **`Lock file already held`**: another daemon is running with this config (or another config shares its `lock_file`).
 - **`No answer from the daemon`**: check the daemon is running, and that the command runs as the daemon's user (it refuses any other, even root) with the same config file. For the service, use the installed `isis-monitor status`, which sees to both.
 - **`Configuration error: Could not read … config.ini` from your own account**: the service's config is readable only by `isis-monitor`. Use the installed `isis-monitor`, not a checkout's `.venv/bin/isis-monitor`; `type -a isis-monitor` shows which you're running.
-- **`no reading from PV …`**: a beam has given no reading a minute after connecting. Check its `[BEAM:<NAME>] pv`, or the PV may have no value at the moment.
+- **`no reading from PV …`**: a beam has given no reading over a minute after connecting. Check its `[BEAM:<NAME>] pv`, or the PV may have no value at the moment.
 - **No live updates**: check the log for PVWS or MCR news errors; `isis-monitor reconnect` (by hand, with the config's path) forces a reconnect.
 
 ## Releases

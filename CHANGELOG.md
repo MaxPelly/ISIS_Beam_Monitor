@@ -12,7 +12,8 @@ To watch Diamond's beam, upgrade the push site first: 2.3.0 and older refuse a s
 
 - The monitor can watch Diamond Light Source's stored beam too, in mA: set `[DATA] diamond_websocket_url` (blank, the default, is off) and restart it. Diamond then has a place in the status, the phones' daily summary and `isis-monitor reconnect`'s output. Its notifications go only to the push site, where each phone opts in, and never to Teams. An optional `[BEAM:Diamond]` section sets its PV and boundaries.
 - A negative beam current, which is only the sensor's noise around 0, is taken as 0 for every beam, so the status and cards don't show "-0.0".
-- A beam that has given no reading a minute after connecting is warned of in the log, once, naming its PV and setting.
+- A beam current of 1,000,000 or more is taken as unreadable. An absurd one could stop the whole daily summary.
+- A beam that has given no reading over a minute after connecting is warned of in the log, once, naming its PV and setting.
 - Phones get the daily summary as one notification, with a line for each beam, rather than one per beam. It leaves out the sparklines, which the push site's Status section shows. Teams still gets a card per beam, with the same `channel` as before. `--dummy` logs the phones' one.
 - A receiver of the status that answers with a 2xx other than 204 (the push site gives 204) counts as taking it. It was logged as a refusal, and sent the status again at every check.
 - The README no longer has the steps for moving from an install under your own user (2.1.x and older); [2.2.0's](https://github.com/MaxPelly/ISIS_Beam_Monitor/blob/v2.2.0/README.md#moving-from-an-install-under-your-own-user) does.

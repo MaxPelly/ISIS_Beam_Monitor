@@ -360,7 +360,8 @@ def combined_daily_summary(days: Dict[str, dict], *, time_now: datetime) -> Noti
         if coverage_pct == 0:
             lines.append(f"{beam}: no data")
         else:
-            coverage = f" (data for {coverage_pct:.0f}%)" if coverage_pct < 99 else ""
+            covered = "<1" if coverage_pct < 1 else f"{coverage_pct:.0f}"
+            coverage = f" (data for {covered}%)" if coverage_pct < 99 else ""
             lines.append(f"{beam}: {day['uptime_pct']:.0f}% up, {trips} trip{'s' * (trips != 1)}{coverage}")
             facts.append((f"{beam} longest on", fmt_duration(day["longest_on_streak"])))
         # Runs can complete while the beam feed is down.

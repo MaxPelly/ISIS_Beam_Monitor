@@ -141,7 +141,8 @@ notify_counts = 130
 # pv = AC:MUON:BEAM:CURR
 # boundaries = 0, 2, 5
 
-# Only used with [DATA] diamond_websocket_url set. In mA.
+# Only used with [DATA] diamond_websocket_url set. In mA. Remove the section before
+# going back to monitor 2.3.0 or older, which won't start with it.
 # [BEAM:Diamond]
 # pv = SR-DI-DCCT-01:SIGNAL
-# boundaries = 1, 100, 200
+# boundaries = 1, 100, 240

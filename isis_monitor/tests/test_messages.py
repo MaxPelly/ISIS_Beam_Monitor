@@ -281,6 +281,9 @@ def test_combined_daily_summary_has_a_line_per_beam_and_every_beams_facts():
 
 def test_combined_daily_summary_fits_a_push():
     """The push site cuts a push's text to 300 characters."""
+    # A little data isn't none.
+    for coverage, shown in ((0.3, "<1%"), (0.7, "<1%"), (1.0, "1%")):
+        assert combined_daily_summary({"TS1": kw(DAY, coverage_pct=coverage)}, time_now=DT).text.endswith(f"(data for {shown})")
     worst = kw(DAY, uptime_pct=100.0, trips=1440, coverage_pct=98.0)
     n = combined_daily_summary(dict.fromkeys(("TS1", "TS2", "Muons", "Diamond"), worst), time_now=DT)
     assert len(n.text) <= 300

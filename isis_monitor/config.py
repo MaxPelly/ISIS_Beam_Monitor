@@ -86,7 +86,7 @@ DEFAULT_BEAMS = (
     BeamTargetConfig("Muons", "AC:MUON:BEAM:CURR", (0.0, 2.0, 5.0)),
 )
 # Diamond Light Source's stored beam, watched only if diamond_websocket_url is set
-DIAMOND_BEAM = BeamTargetConfig("Diamond", "SR-DI-DCCT-01:SIGNAL", (1.0, 100.0, 200.0), unit="mA", feed="diamond")
+DIAMOND_BEAM = BeamTargetConfig("Diamond", "SR-DI-DCCT-01:SIGNAL", (1.0, 100.0, 240.0), unit="mA", feed="diamond")
 _BEAM_KEYS = ("pv", "boundaries")
 FEED_URL_SETTINGS = {"beam": "isis_websocket_url", "diamond": "diamond_websocket_url"}  # each feed's, in [DATA]
 
