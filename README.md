@@ -230,7 +230,8 @@ the usual retries, it isn't sent again, but "Push site back" still says since wh
 The live display is the push site's Status page: each beam with its last 24h, each
 instrument's run and progress, the MCR news and the daemon's health, from the status
 the daemon pushes to `[PUSH] url` plus `/status`. See the push site's README for
-setting it up. Without the push site, `isis-monitor status` shows the same on the host.
+setting it up. Without the push site, `isis-monitor status` shows the same on the host,
+in a narrower layout if the terminal is too narrow for its lines (e.g. a phone's).
 
 ## Usage
 

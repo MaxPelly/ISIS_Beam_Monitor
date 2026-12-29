@@ -8,10 +8,12 @@ look like the beam going off.
 import asyncio
 import logging
 import math
+import re
 import time
+import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, Optional, Tuple
+from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
 
 import aiohttp
 
@@ -292,34 +294,79 @@ SPARK_BINS = 3  # 10-minute bins per sparkline character: 48 characters for 24h
 TITLE_WIDTH = 40
 
 
-def render_text(status: dict) -> str:
-    """The status as plain text for a terminal, times in the configured timezone."""
+def _cells(text: str) -> int:
+    """The terminal columns `text` takes: two for a wide character (e.g. an emoji), none for a combining one."""
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else
+               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def _flow(pieces: Iterable[str], width: int, sep: str = " ") -> List[str]:
+    """The non-empty `pieces` on as few lines of `width` columns as they fit, none of them split
+    (so one that is wider, e.g. a URL, is left to the terminal to wrap)."""
+    lines = []
+    for piece in filter(None, pieces):
+        if lines and _cells(lines[-1] + sep + piece) <= width:
+            lines[-1] += sep + piece
+        else:
+            lines.append(piece)
+    return lines
+
+
+def _spark(values: List[Optional[float]], width: int) -> str:
+    """A beam's history in at most `width` characters, or "" if there's none."""
+    size = max(SPARK_BINS, math.ceil(len(values) / width))
+    groups = [values[i:i + size] for i in range(0, len(values), size)]
+    means = [None if not (known := [v for v in g if v is not None]) else sum(known) / len(known) for g in groups]
+    floor = min((m for m in means if m is not None), default=0.0)  # gaps mustn't stretch the scale
+    chars = sparkline_chars([floor if m is None else m for m in means], len(means))
+    spark = "".join("·" if m is None else "_" if c == " " else c for m, c in zip(means, chars, strict=True))  # _ is zero
+    return spark if spark.strip("·") else ""  # nothing for 24h
+
+
+def render_text(status: dict, columns: int = 0) -> str:
+    """The status as plain text for a terminal, times in the configured timezone:
+    a line per beam and instrument or, if those don't fit in `columns` (0 if
+    unknown), several short ones."""
     def local(text: Optional[str], fmt: str = "%H:%M") -> str:
         return datetime.fromisoformat(text).astimezone(get_timezone()).strftime(fmt) if text else "?"
 
     def number(value: Optional[float], digits: int = 1) -> str:
         return "?" if value is None else f"{value:.{digits}f}"
 
-    health = ", ".join(f"{k} {v}" for k, v in status["health"].items())
-    lines = [f"ISIS Beam Monitor v{status['monitor_version']} at {local(status['generated_at'], '%a %d %b %H:%M:%S')}"
-             f" ({health})", ""]
-    for beam in status["beams"]:
-        values = [v for v, _ in beam["history"]["values"]]
-        groups = [values[i:i + SPARK_BINS] for i in range(0, len(values), SPARK_BINS)]
-        means = [None if not (known := [v for v in g if v is not None]) else sum(known) / len(known) for g in groups]
-        floor = min((m for m in means if m is not None), default=0.0)  # gaps mustn't stretch the scale
-        chars = sparkline_chars([floor if m is None else m for m in means], len(means))
-        spark = "".join("·" if m is None else "_" if c == " " else c for m, c in zip(means, chars, strict=True))  # _ is zero
-        spark = spark if spark.strip("·") else ""  # nothing for 24h
-        since = f"since {local(beam['since'])}" if beam["since"] else ""
-        lines.append(f"{beam['name']:<6}{number(beam['current']):>7} µA  {beam['power']:<8}{since:<13}{spark}".rstrip())
-    width = max([12] + [len(i["name"]) + 2 for i in status["instruments"]])
-    lines += ["", f"{'Instrument':<{width}}{'Beam':<6}{'Run':<10}{'State':<11}{'µA·h':>13}  Title"]
+    head = [f"ISIS Beam Monitor v{status['monitor_version']}", f"at {local(status['generated_at'], '%a %d %b %H:%M:%S')}"]
+    health = "(" + ", ".join(f"{k} {v}" for k, v in status["health"].items()) + ")"
+    beams = [(b["name"], number(b["current"]), b["power"], f"since {local(b['since'])}" if b["since"] else "",
+              [v for v, _ in b["history"]["values"]]) for b in status["beams"]]
+    instruments = []
     for inst in status["instruments"]:
         target = "" if inst["target"] is None else f"/{'≈' if inst['auto'] else ''}{inst['target']:.0f}"
-        title = inst["title"] if len(inst["title"]) <= TITLE_WIDTH else inst["title"][:TITLE_WIDTH - 1] + "…"
-        lines.append(f"{inst['name']:<{width}}{inst['beam']:<6}{inst['run_number'] or '-':<10}{inst['run_state'] or '?':<11}"
-                     f"{number(inst['counts']) + target:>13}  {title}".rstrip())
+        instruments.append((inst["name"], inst["beam"], inst["run_number"] or "-", inst["run_state"] or "?",
+                            number(inst["counts"]) + target, inst["title"]))
     seen = f" (since {local(status['mcr']['seen_at'], '%a %d %b %H:%M')})" if status["mcr"]["seen_at"] else ""
-    lines += ["", f"MCR news{seen}:", status["mcr"]["news"] or "(none yet)"]
-    return "\n".join(lines)
+    news_head, news = f"MCR news{seen}:", status["mcr"]["news"] or "(none yet)"
+
+    lines = [f"{' '.join(head)} {health}", ""]
+    for name, current, power, since, values in beams:
+        lines.append(f"{name:<6}{current:>7} µA  {power:<8}{since:<13}{_spark(values, len(values) or 1)}".rstrip())
+    width = max([12] + [len(name) + 2 for name, *_ in instruments])
+    lines += ["", f"{'Instrument':<{width}}{'Beam':<6}{'Run':<10}{'State':<11}{'µA·h':>13}  Title"]
+    for name, beam, run, state, counts, title in instruments:
+        title = title if len(title) <= TITLE_WIDTH else title[:TITLE_WIDTH - 1] + "…"
+        lines.append(f"{name:<{width}}{beam:<6}{run:<10}{state:<11}{counts:>13}  {title}".rstrip())
+    lines += ["", news_head]
+    if not columns or max(map(_cells, lines)) <= columns:  # the news is free text, so has no say
+        return "\n".join([*lines, news])
+
+    inner = columns - 2  # less the indent under an instrument's name
+    lines = _flow(head, columns) + _flow(re.split("(?<=,) ", health), columns) + [""]
+    for name, current, power, since, values in beams:
+        lines += _flow([f"{name:<5} {current:>5} µA", f"{power:<7}", since], columns)
+        lines += filter(None, [_spark(values, columns)])
+    lines.append("")
+    for name, beam, run, state, counts, title in instruments:
+        facts = [name, beam, f"run {run}", "state ?" if state == "?" else state, f"{counts} µA·h"]
+        lines.append("\n  ".join(_flow(facts, inner, "  ") + _flow(title.split(), inner)))
+    lines += ["", *_flow(news_head.split(), columns)]
+    for line in news.split("\n"):
+        lines += _flow(line.split(), columns) or [""]
+    return "\n".join(line.rstrip() for line in lines)

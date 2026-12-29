@@ -72,12 +72,21 @@ async def run_stop(config) -> None:
         print(f"Daemon responded: {result}")
 
 
+def terminal_columns() -> int:
+    """The width of the terminal stdout is, or 0 if it isn't one or doesn't know."""
+    try:
+        return os.get_terminal_size(sys.stdout.fileno()).columns
+    except (AttributeError, OSError):  # stdout is None if closed (>&-)
+        return 0
+
+
 async def run_status(config, as_json: bool = False) -> None:
     """Print the daemon's status: as the status page shows it, or its JSON."""
     response = await request_or_exit(config, {"method": "get_status"})
     if not response.get("ok"):
         fail(f"Daemon returned an error: {response.get('error')}")
-    print(json.dumps(response["status"], indent=2, ensure_ascii=False) if as_json else render_status(response["status"]))
+    print(json.dumps(response["status"], indent=2, ensure_ascii=False) if as_json
+          else render_status(response["status"], terminal_columns()))
 
 
 async def run_reconnect(config) -> None:

@@ -8,6 +8,8 @@ works with (before 2.1.0, the version its `push_site` submodule pointed at).
 
 ## [Unreleased]
 
+- `isis-monitor status` has a narrow layout for terminals its lines don't fit, e.g. a phone's: several short lines per beam and instrument, with each title in full, no number split, and no word split unless it's wider than the terminal. Wider terminals, pipes and `--json` get the same output as before.
+
 ## [2.2.0] - 2026-12-29
 
 Works with push site 2.0.0 and later (2.2.0 alongside it). No config change, and the database carries over.
