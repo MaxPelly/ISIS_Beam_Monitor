@@ -123,6 +123,10 @@ def build(state: DaemonState, since: Dict[str, Optional[datetime]], interval_s: 
 UNREACHABLE, NO_ANSWER = 0, -1  # in place of an HTTP status: no connection, or no reply over one
 
 
+def _taken(code: int) -> bool:
+    return 200 <= code < 300  # the push site gives 204; another receiver may not
+
+
 def _down_reason(code: int) -> Tuple[str, str]:
     """How the site is failing, in plain words, and whether phones are getting
     notifications: they are signed and sent as the status is, but a site that
@@ -170,7 +174,7 @@ class OutageWatch:
         time_now = datetime.now(timezone.utc)
         steady = self._taking is not None and now - self._taking[0] >= self.STEADY
         since = self._state.push_down_since
-        if 200 <= code < 300 or code == 409:  # 409: up, but its last status is newer
+        if _taken(code) or code == 409:  # 409: up, but its last status is newer
             self._taking, self._taken_at = self._taking or (now, time_now), now
             if steady and since:
                 self._state.push_down_since = None
@@ -203,12 +207,10 @@ class StatusPublisher:
         self.where = where or self.url
         self.secret, self.build, self.interval = secret, build, interval
         self.session, self.timeout, self.watch = session, timeout, watch
-        self._refused: Optional[int] = None  # the HTTP status the site last refused one with, 0 if unreachable
         self._sent: Optional[dict] = None  # the last status the site took, but for generated_at
         self._sent_at = -math.inf  # when, by time.monotonic()
-        # When the site last took one (204), or publishing began or a refusal ended; None until then
-        self._taken_at: Optional[float] = None
-        self._unheard = False  # whether it's been warned that the site isn't taking them
+        self._taken_at: Optional[float] = None  # when the site last took one, or publishing began
+        self._warned: Optional[int] = None  # the code last warned of, NO_ANSWER for any that may pass
 
     async def run(self) -> None:
         while True:
@@ -227,48 +229,37 @@ class StatusPublisher:
         if content == self._sent and now - self._sent_at < self.HEARTBEAT:
             return
         code = await self._send(status)
-        if code in (204, 409):  # 409: no newer than its last, so not worth re-sending
+        if _taken(code) or code == 409:  # 409: no newer than its last, so not worth re-sending
             self._sent, self._sent_at = content, now
-        if code == 204:
-            if self._unheard:
-                logger.info("Push site takes the status again")
-            self._taken_at, self._unheard = now, False
-        elif self._taken_at is None:
-            self._taken_at = now
-        elif (not self._unheard and self._refused is None
-              and now - self._taken_at >= self.UNHEARD * status.get("interval_s", self.HEARTBEAT)):
-            # E.g. timing out, busy (5xx) or 409 after a clock step: a refusal is warned of in _took.
-            logger.warning(f"Push site at {self.where} hasn't taken the status for {now - self._taken_at:.0f}s; "
-                           "its Status page shows the monitor offline")
-            self._unheard = True
+        self._log(code, now, status.get("interval_s", self.HEARTBEAT))
         if self.watch:
             try:
                 await self.watch.result(code, now)
             except Exception:  # a bug: logged, and the status still goes out
                 logger.exception("Failed to watch for a push site outage")
 
-    def _took(self, status: int) -> None:
-        """Warns once when the site starts refusing the status (e.g. 400 for one it
-        can't read, 401 for a wrong secret, 404 for an older site) or can't be
-        reached (status 0, e.g. its socket missing or not this user's to use),
-        and when it takes it again; 409 (not newer than the last, e.g. after a
-        clock step) is routine, and a 5xx (e.g. 503 while an admin command holds
-        its database) passes."""
-        if status >= 500:
-            logger.debug(f"Push site didn't take the status: HTTP {status}")
-            return
-        refused = None if status in (204, 409) else status
-        if refused != self._refused:
-            self._unheard, self._taken_at = False, None  # this says why, and when it's over
-            if refused == 0:
-                logger.warning(f"Can't reach the push site at {self.where} to send the status; its Status page won't update")
-            elif refused:
-                logger.warning(f"Push site refuses the status: HTTP {status}; its Status page won't update")
-            else:
+    def _log(self, code: int, now: float, interval_s: float) -> None:
+        """Warn once when the site stops taking the status, and say when it takes it
+        again. A refusal (e.g. 400 for one it can't read, 401 for a wrong secret,
+        404 for an older site) or no connection is warned of at once; what may
+        pass (no answer, a 5xx while it's busy, or a 409 after a clock step) once
+        it has lasted UNHEARD of the status's interval_s. A 409 ends a refusal."""
+        if self._taken_at is None:
+            self._taken_at = now
+        if _taken(code) or (code == 409 and self._warned not in (None, NO_ANSWER)):
+            if self._warned is not None:
                 logger.info("Push site takes the status again")
-        self._refused = refused
-        if status == 409:
-            logger.debug("Push site didn't take the status: HTTP 409 (not newer than the last)")
+            self._taken_at, self._warned = now, None
+        elif code == UNREACHABLE or (300 <= code < 500 and code != 409):
+            if code != self._warned:
+                problem = (f"Can't reach the push site at {self.where} to send the status" if code == UNREACHABLE
+                           else f"Push site refuses the status: HTTP {code}")
+                logger.warning(f"{problem}; its Status page won't update")
+            self._warned = code
+        elif self._warned is None and now - self._taken_at >= self.UNHEARD * interval_s:
+            logger.warning(f"Push site at {self.where} hasn't taken the status for {now - self._taken_at:.0f}s; "
+                           "its Status page shows the monitor offline")
+            self._warned = NO_ANSWER
 
     async def _send(self, status: dict) -> int:
         """The site's HTTP status, or UNREACHABLE or NO_ANSWER; any failure is
@@ -278,12 +269,11 @@ class StatusPublisher:
                 self.url, timeout=aiohttp.ClientTimeout(total=self.timeout), allow_redirects=False,
                 **signed_json(status, self.secret),
             ) as resp:
-                self._took(resp.status)
+                logger.debug(f"Push site's reply to the status: HTTP {resp.status}")
                 return resp.status
         except (aiohttp.ClientError, TimeoutError) as exc:
             logger.debug(f"Failed to send the status: {exc!r}")
             if isinstance(exc, aiohttp.ClientConnectorError):  # not a slow or dropped send, which may pass
-                self._took(UNREACHABLE)
                 return UNREACHABLE
         except Exception:  # a bug: logged, and the next send tries again
             logger.exception("Failed to send the status")

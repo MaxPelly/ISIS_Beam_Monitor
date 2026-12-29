@@ -187,7 +187,7 @@ def test_refusals_are_warned_of_once_and_recovery_noted(caplog):
     publisher = StatusPublisher("http://x/ingest", SECRET, dict, 60, MagicMock())
     assert publisher.url == StatusPublisher("http://x/ingest/", SECRET, dict, 60, MagicMock()).url == "http://x/ingest/status"
     for status in (204, 400, 400, 409, 204, 409, 503, 204, 401, 503, 401):
-        publisher._took(status)
+        publisher._log(status, 0, 30)
     assert caplog.text.count("refuses the status: HTTP 400") == 1
     assert caplog.text.count("refuses the status: HTTP 401") == 1  # a busy site in between isn't a recovery
     assert caplog.text.count("takes the status again") == 1
@@ -307,10 +307,8 @@ async def test_a_site_that_keeps_not_taking_the_status_is_warned_of_once(caplog,
     caplog.set_level("INFO")
     publisher = StatusPublisher("http://x/ingest", SECRET, lambda: {"interval_s": interval_s}, 5, MagicMock())
 
-    async def send(status):  # as _send does
-        if reply := replies[int(now - T) // 30]:
-            publisher._took(reply)
-        return reply
+    async def send(status):
+        return replies[int(now - T) // 30] or NO_ANSWER
 
     with patch.object(publisher, "_send", send):
         for now in range(int(T), int(T) + 30 * len(replies), 30):  # every heartbeat, the status being unchanged
@@ -321,12 +319,14 @@ async def test_a_site_that_keeps_not_taking_the_status_is_warned_of_once(caplog,
     assert caplog.text.count("takes the status again") == again
 
 
-async def test_a_409_isnt_sent_again_before_the_heartbeat():
+@pytest.mark.parametrize("code", [200, 204, 409])  # 200 from another receiver than the push site
+async def test_a_status_taken_isnt_sent_again_before_the_heartbeat_nor_warned_of(caplog, code):
+    caplog.set_level("INFO")
     publisher = StatusPublisher("http://x/ingest", SECRET, lambda: {"n": 1}, 5, MagicMock())
-    with patch.object(publisher, "_send", AsyncMock(return_value=409)) as send:
+    with patch.object(publisher, "_send", AsyncMock(return_value=code)) as send:
         for now in (T, T + 5, T + 10):
             await publisher.publish(now)
-    assert send.await_count == 1
+    assert send.await_count == 1 and not caplog.records
 
 
 async def test_a_slow_site_isnt_reported_unreachable(caplog):
