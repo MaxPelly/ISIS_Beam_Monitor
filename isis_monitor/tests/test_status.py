@@ -10,6 +10,7 @@ from isis_monitor.status import (
     HISTORY_POINTS,
     MAX_INSTRUMENTS,
     MAX_TITLE,
+    _cells,
     build,
     render_text,
 )
@@ -237,6 +238,49 @@ def test_render_text_shows_beams_instruments_and_news_in_local_time():
     assert lines[8].split() == ["WISH", "TS1", "-", "?", "?"]
     assert lines[-2:] == [f"MCR news (since {state.mcr_news_at.astimezone(ZoneInfo('Europe/London')):%a %d %b %H:%M}):",
                           "Beam on"]
+
+
+def awkward_status():
+    """Long names, a title of one long word, unknown values, wide characters and a URL in the news."""
+    names = ("PEARL", "WISH", "A-LONG-INSTRUMENT-NAME-OF-32-CHR", "MERLIN")
+    state = state_with(*(tracker(name, auto_counts=name == "PEARL") for name in names))
+    view = {**state.instruments()["PEARL"], "run_number": "00127921", "run_state": "RUNNING", "counts": 65.2}
+    state.instruments = lambda: {
+        "PEARL": {**view, "run_name": "Bi2Te3 at 1.5 K and 12.0 GPa, second loading, long count"},
+        "WISH": {"beam_target": "TS1"},
+        names[2]: {**view, "run_state": "S" * 32, "run_name": "x" * 60},
+        "MERLIN": {**view, "counts": 12345.6, "target": 20000.0, "run_name": "\u4e2d\u6587\u6837\u54c1 \U0001f600 e\u0301"}}
+    state.update_beam_state("TS1", 1152.34, "high")
+    state.update_mcr_news("Beam is off for the ion source change, back by about 18:00.\n\nSee https://www.isis.stfc.ac.uk/" + "z" * 40)
+    for i in range(1, HISTORY_POINTS):  # off for the first half, then a gap, then rising
+        if i < 72 or i >= 90:
+            state.history["TS1"].append((NOW - timedelta(minutes=10 * (HISTORY_POINTS - i)), 0.0 if i < 72 else float(i), "high"))
+    return build(state, {"TS1": NOW - timedelta(hours=1)}, 60, NOW)
+
+
+@pytest.mark.parametrize("columns", [35, 40, 50, 60, 80])
+def test_render_text_on_a_narrow_terminal_splits_no_word_and_drops_nothing(columns):
+    status = awkward_status()
+    text = render_text(status, columns)
+    lines = text.splitlines()
+    assert [line for line in lines if _cells(line) > columns] == [line for line in lines if "https" in line and columns < 80]
+    assert "TS1   1152.3 µA high    since 12:00" in text and "TS2       ? µA unknown" in text
+    spark = lines[next(i for i, line in enumerate(lines) if line.startswith("TS1")) + 1]
+    assert len(spark) == {35: 29, 40: 36}.get(columns, 48)
+    assert spark[0] == "_" and spark[-1] in "█·" and "··" in spark and spark.strip("_").startswith("·")  # still 24h, zeros and gap
+    lost = set(render_text(status).split()) - set(text.split())
+    assert {w for w in lost if "x" not in w and not set(w) <= set("·_▁▂▃▄▅▆▇█")} == {"Instrument", "Run", "State", "Title"}
+    assert "\n  65.2/≈130 µA·h\n  Bi2Te3 at 1.5 K" in text and "\n  12345.6/≈20000 µA·h\n" in text
+    assert "WISH  TS1  run -  state ?\n  ? µA·h\n" in text
+    assert "  " + ("x" * 39)[:columns - 3] + "…" in lines  # cut at the terminal's width, if not already
+    assert "\n\nSee" in text  # the news keeps its line breaks
+
+
+def test_render_text_is_wide_wherever_it_fits():
+    status = awkward_status()
+    wide = render_text(status)
+    needs = max(_cells(line) for line in wide.split("\nMCR news")[0].splitlines())
+    assert render_text(status, needs) == wide != render_text(status, needs - 1)  # however long the news
 
 
 T = 1000.0  # time.monotonic() is far from 0

@@ -1,7 +1,11 @@
 import contextlib
+import fcntl
 import logging
+import os
+import struct
+import termios
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -14,6 +18,21 @@ from isis_monitor.tests.helpers import (
     serving,
     write_ini,
 )
+
+
+def test_terminal_columns_is_the_ttys_width_or_0(monkeypatch):
+    master, tty = os.openpty()
+    read, pipe = os.pipe()
+    try:
+        monkeypatch.setattr(cli.sys, "stdout", MagicMock(fileno=lambda: tty))
+        assert cli.terminal_columns() == 0  # a new pty doesn't know
+        fcntl.ioctl(tty, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
+        assert cli.terminal_columns() == 40
+        monkeypatch.setattr(cli.sys, "stdout", MagicMock(fileno=lambda: pipe))
+        assert cli.terminal_columns() == 0
+    finally:
+        for fd in (master, tty, read, pipe):
+            os.close(fd)
 
 
 @pytest.mark.parametrize("runner, result, out", [
