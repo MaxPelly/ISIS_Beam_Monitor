@@ -1,4 +1,4 @@
-"""Daily beam-uptime summary cards."""
+"""Daily beam-uptime summaries."""
 import asyncio
 import logging
 import sqlite3
@@ -8,7 +8,12 @@ from typing import Deque, Dict, List, Optional, Tuple
 
 from isis_monitor.config import AppConfig
 from isis_monitor.daemon_state import HISTORY_WINDOW, DaemonState
-from isis_monitor.messages import daily_summary, get_timezone, sparkline_chars
+from isis_monitor.messages import (
+    combined_daily_summary,
+    daily_summary,
+    get_timezone,
+    sparkline_chars,
+)
 from isis_monitor.notifiers import NotificationChannel
 from isis_monitor.storage import SQLiteStateStore
 
@@ -120,7 +125,8 @@ async def daily_summary_loop(
     beam_channel: NotificationChannel,
     stop_event: asyncio.Event,
 ) -> None:
-    """Send one summary card per target at config.summary_time (local time), once a day."""
+    """At config.summary_time (local time), once a day, send Teams a summary card
+    per target and phones one notification for them all."""
     try:
         last_sent_date = await store.run(_load_last_sent, store)
     except sqlite3.Error:
@@ -150,24 +156,33 @@ async def daily_summary_loop(
         last_sent_date = now_local.date()
         # One failure skips today's summary rather than stopping the daemon
         # (and last_sent_date is already set, so it isn't retried every minute).
+        days: Dict[str, dict] = {}  # daily_summary()'s arguments for each beam
         try:
             since = now_utc - SUMMARY_WINDOW
             summaries = compute_summary(state.history, since, now_utc, config.sample_interval)
             instruments_by_channel = _instruments_by_channel(state)
-            for beam, target_summary in summaries.items():
-                notification = daily_summary(
-                    beam,
+            days = {
+                beam: dict(
                     uptime_pct=target_summary.uptime_pct,
                     trips=target_summary.trips,
                     longest_on_streak=target_summary.longest_on_streak,
                     sparkline=target_summary.sparkline,
                     instrument_runs=state.runs_completed_since(since, instruments_by_channel.get(beam, [])),
-                    time_now=now_utc,
                     coverage_pct=target_summary.coverage_pct,
                 )
-                beam_channel.broadcast(notification)
+                for beam, target_summary in summaries.items()
+            }
+            for beam, day in days.items():
+                beam_channel.broadcast(daily_summary(beam, time_now=now_utc, **day), teams=True)
         except Exception:
             logger.exception("Failed to send the daily summary")
+
+        # Phones get one notification for all the beams, even if Teams' cards failed.
+        try:
+            if days:
+                beam_channel.broadcast(combined_daily_summary(days, time_now=now_utc), teams=False)
+        except Exception:
+            logger.exception("Failed to send the daily summary to phones")
 
         try:
             await store.run(store.save_snapshot, LAST_SENT_KEY, last_sent_date.isoformat())

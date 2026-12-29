@@ -5,8 +5,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from isis_monitor.config import AppConfig
+from isis_monitor.daemon import build_channels
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.messages import get_timezone
+from isis_monitor.notifiers import Notifier, TeamsNotifier, WebhookNotifier
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.summary import (
     LAST_SENT_KEY,
@@ -14,7 +16,7 @@ from isis_monitor.summary import (
     compute_summary,
     daily_summary_loop,
 )
-from isis_monitor.tests.helpers import fake_channel
+from isis_monitor.tests.helpers import SECRET, fake_channel
 
 # ---------------------------------------------------------------------------
 # compute_summary
@@ -86,13 +88,13 @@ def test_compute_summary_on_streak_does_not_span_a_feed_gap():
 TICKS = 5  # clock reads before run_summary stops the loop
 
 
-async def run_summary(store, state=None, now=None, **overrides):
+async def run_summary(store, state=None, now=None, channel=None, **overrides):
     """Run daily_summary_loop briefly with its clock stopped at `now` (default: the
     real time), so a run can't straddle midnight; summary_time defaults to that minute.
-    Returns the channel."""
+    Returns the channel, a fake one unless given."""
     now = now or datetime.now(timezone.utc)
     overrides.setdefault("summary_time", now.astimezone(get_timezone()).strftime("%H:%M"))
-    channel = fake_channel("Beam")
+    channel = channel or fake_channel("Beam")
     stop_event = asyncio.Event()
     reads = 0
 
@@ -107,6 +109,11 @@ async def run_summary(store, state=None, now=None, **overrides):
             patch("isis_monitor.summary.datetime", MagicMock(now=read_clock)):
         await daily_summary_loop(AppConfig(**overrides), state or DaemonState(), store, channel, stop_event)
     return channel
+
+
+def sent(channel, teams):
+    """What a fake channel was given for Teams, or for phones (teams=False)."""
+    return [c.args[0] for c in channel.broadcast.call_args_list if c.kwargs == {"teams": teams}]
 
 
 @pytest.fixture
@@ -134,8 +141,8 @@ async def test_daily_summary_loop_sends_one_card_per_target_once_summary_time_is
         state.history[beam].append((noon() - timedelta(hours=1), 10.0, "high"))
     channel = await run_summary(store, state, now=noon(), summary_time=summary_time)
     # Once per target, though several ticks elapsed: the last-sent date dedupes to once a day.
-    assert channel.broadcast.call_count == cards
-    assert {c.args[0].beam for c in channel.broadcast.call_args_list} == ({"TS1", "TS2", "Muons"} if cards else set())
+    assert [n.beam for n in sent(channel, teams=True)] == ["TS1", "TS2", "Muons"][:cards]
+    assert [n.title for n in sent(channel, teams=False)] == ["Daily beam summary"] * bool(cards)
 
 
 async def test_daily_summary_last_sent_date_is_kept_across_restarts(tmp_path):
@@ -144,7 +151,7 @@ async def test_daily_summary_last_sent_date_is_kept_across_restarts(tmp_path):
     now = datetime.now(timezone.utc)
     store = SQLiteStateStore(tmp_path / "summary.db")
     store.save_snapshot(LAST_SENT_KEY, "yesterday-ish")
-    for expected in (3, 0):
+    for expected in (4, 0):  # 3 cards for Teams, 1 for phones
         assert (await run_summary(store, now=now)).broadcast.call_count == expected
         assert store.load_snapshot(LAST_SENT_KEY) == now.astimezone(get_timezone()).date().isoformat()
         store.close()
@@ -161,10 +168,13 @@ async def test_daily_summary_counts_runs_only_on_instruments_using_that_target(s
     state.record_run_completed("EMU", now, "3", 5.0)
     state.record_run_completed("EMU", now - timedelta(hours=30), "4", 5.0)  # outside the window
     channel = await run_summary(store, state)
-    cards = {c.args[0].beam: dict(c.args[0].facts) for c in channel.broadcast.call_args_list}
+    cards = {n.beam: dict(n.facts) for n in sent(channel, teams=True)}
     assert {beam: facts["Runs in last 24h"] for beam, facts in cards.items()} == {"TS1": "2", "TS2": "0", "Muons": "1"}
     assert (cards["TS1"]["PEARL"], cards["Muons"]["EMU"]) == ("2 runs, 130.0 µA·h", "1 run, 5.0 µA·h")
     assert "EMU" not in cards["TS1"]
+    # No beam samples, but phones still hear of the runs.
+    (phones,) = sent(channel, teams=False)
+    assert phones.facts == [("PEARL", "2 runs, 130.0 µA·h"), ("EMU", "1 run, 5.0 µA·h")]
 
 
 async def test_daily_summary_loop_survives_database_errors(store, caplog):
@@ -179,14 +189,28 @@ async def test_daily_summary_loop_survives_database_errors(store, caplog):
 
     store.run = failing_run
     channel = await run_summary(store)
-    assert channel.broadcast.call_count == 3  # still sent, and only once
+    assert channel.broadcast.call_count == 4  # still sent, and only once
     assert "Failed to load daily summary state" in caplog.text
     assert "Failed to save daily summary state" in caplog.text
 
 
-async def test_daily_summary_loop_survives_a_failing_summary(store, caplog):
-    """An unexpected error skips that day's cards, logged, without ending the loop."""
-    with patch("isis_monitor.summary.daily_summary", side_effect=RuntimeError("boom")):
+@pytest.mark.parametrize("broken, teams, phones, logged", [
+    ("compute_summary", 0, 0, "Failed to send the daily summary\n"),
+    ("daily_summary", 0, 1, "Failed to send the daily summary\n"),
+    ("combined_daily_summary", 3, 0, "Failed to send the daily summary to phones\n"),
+])
+async def test_daily_summary_loop_survives_a_failing_summary(store, caplog, broken, teams, phones, logged):
+    """An unexpected error skips only what it broke that day, logged, without ending the loop."""
+    with patch(f"isis_monitor.summary.{broken}", side_effect=RuntimeError("boom")):
         channel = await run_summary(store)
-    channel.broadcast.assert_not_called()
-    assert caplog.text.count("Failed to send the daily summary") == 1  # not retried every tick
+    assert (len(sent(channel, teams=True)), len(sent(channel, teams=False))) == (teams, phones)
+    assert caplog.text.count("Failed to send") == caplog.text.count(logged) == 1  # not retried every tick
+
+
+async def test_daily_summary_is_a_card_per_beam_in_teams_and_one_push(store):
+    config = AppConfig(beam_teams_url="http://beam", push_url="http://push", push_secret=SECRET)
+    beam_channel, *_ = build_channels(config, dummy=False)
+    with patch.object(Notifier, "queue", autospec=True) as queue:
+        await run_summary(store, channel=beam_channel)
+    assert [(type(c.args[0]), c.args[2]) for c in queue.call_args_list] == [
+        (TeamsNotifier, "TS1"), (TeamsNotifier, "TS2"), (TeamsNotifier, "Muons"), (WebhookNotifier, "")]

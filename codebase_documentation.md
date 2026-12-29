@@ -27,7 +27,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - `notifiers.py`: `TeamsNotifier` sends Adaptive Cards. `WebhookNotifier` sends signed JSON to the push site, retrying for about 2 minutes so that a short site restart doesn't lose any, and drops those queued for over 10 minutes. `NotificationChannel` passes each notification to its notifiers.
 - `status.py`: `build()` makes the status page's payload from `DaemonState`, and `render_text()` formats it for `isis-monitor status`, in a wide or a narrow layout.
 - `publisher.py`: `StatusPublisher` posts the status to the push site when it changes (checked every `status_interval`) and at least every 30s. `OutageWatch` announces when the site stops taking it and when it's back. Any 2xx counts as taken (`_taken()`).
-- `summary.py`: `compute_summary()` and `daily_summary_loop` send the daily uptime card for each target.
+- `summary.py`: `compute_summary()` and `daily_summary_loop` send the daily uptime card for each target, and one combined notification for phones.
 - `storage.py`: `SQLiteStateStore` stores beam samples and snapshots. `save_snapshot()` commits, with anything written before it.
 - `config.py`: `AppConfig` and `parse_config()`, which checks all settings before the daemon starts. `editable_settings()` and `update_config_file()` let the daemon read and save the config.
 - `config_editor.py`: the line-based editor behind `isis-monitor config`. Its terminal I/O is injected so tests can script it.
@@ -46,7 +46,7 @@ The service runs as its own user, `isis-monitor`, from a root-owned `/opt/isis-b
 - **One thread for state.** `DaemonState` and the trackers are changed only on the event loop. Code in a worker thread passes its results back to the loop.
 - **One thread for SQLite.** All database access from async code goes through `store.run()`, which has a single worker thread. Using the connection from several threads corrupts it.
 - **Clean remote text.** Text from PVWS, the MCR feed or webhook replies goes through `messages.strip_controls` before it's shown or logged.
-- **One notification per beam target.** Readers follow TS1, TS2 and Muons separately, so beam cards and daily summaries are never merged.
+- **One Teams card per beam target.** Readers follow TS1, TS2 and Muons separately, so beam cards are never merged, and each daily summary card keeps its beam's `channel`. Phones get the daily summaries as one notification (`broadcast(..., teams=...)`).
 - **Startup cards are intentional.** A target's first reading after the daemon starts always sends a card (`startup_status`).
 - **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name. MCR news and the push site's outage cards use "MCR News".
 - **The push site's outage cards go only to Teams.** The push notifier would queue them behind the outage they announce. The outage announced is in the snapshot, so a restart neither repeats it nor loses the all-clear.
