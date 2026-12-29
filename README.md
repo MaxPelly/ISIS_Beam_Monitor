@@ -368,9 +368,9 @@ and `sudo -v` on its own first, so that no later line is taken for your password
 
 `deploy/isis-monitor` runs `status`, `reconnect`, `config` and `stop` with that config,
 from any directory, switching to `isis-monitor` with `sudo`: the daemon answers only its
-own user. `isis-monitor --version` needs no `sudo`. The rest work only while the daemon runs, as systemd creates
-`/run/isis-beam-monitor`. In a shell where a venv with the monitor is active,
-`isis-monitor` is that venv's command instead.
+own user. `isis-monitor --version` needs no `sudo`. The rest work only while the daemon
+runs, as systemd creates `/run/isis-beam-monitor`. In a shell where a venv with the
+monitor is active, `isis-monitor` is that venv's command instead.
 
 **To upgrade,** check out the new tag, always run both `pip install` steps again (the
 second alone succeeds even if the dependencies are out of date, which `pip check`
@@ -489,8 +489,8 @@ for 5 minutes: read steps 3 and 4 through first, then do them together.
    - A save still restarts the daemon: change a setting in `isis-monitor config` (e.g.
      `finish_warning_minutes`), save, and `journalctl -u isis-beam-monitor -n 20` shows
      "restarting daemon" and then "starting". Change it back the same way.
-   - With the push site, the outage cards work: `sudo systemctl stop isis-push-site`, wait 6
-     minutes for "Push site down" in Teams, then `sudo systemctl start isis-push-site`, and
+   - With the push site and `news_teams_url` set, the outage cards work: `sudo systemctl stop
+     isis-push-site`, wait 6 minutes for "Push site down" in Teams, then `sudo systemctl start isis-push-site`, and
      "Push site back" comes within 2 minutes. Phones get nothing while it's stopped.
 
 From then on use `isis-monitor status` and so on, without a config path: the old checkout's
