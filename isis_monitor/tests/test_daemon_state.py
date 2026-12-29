@@ -199,4 +199,4 @@ def test_a_snapshot_restores_only_the_configured_beams():
         state = DaemonState(["PEARL"], beams)
         state.restore_from_snapshot_json(raw)
         assert state.beam_states == restored
-        assert state.instrument_names == {"PEARL"}  # the first positional argument, as outside scripts pass it
+        assert state.instrument_names == {"PEARL"}  # positional, as the push site's tests/make_monitor_payloads.py passes it

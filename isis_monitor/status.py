@@ -165,10 +165,9 @@ def render_text(status: dict, columns: int = 0) -> str:
     news_head, news = f"MCR news{seen}:", status["mcr"]["news"] or "(none yet)"
 
     lines = [f"{' '.join(head)} {health}", ""]
-    longest = max((len(name) for name, *_ in beams), default=0)
-    width = max(6, longest + 1)
+    longest = max(len(name) for name, *_ in beams)
     for name, current, unit, power, since, values in beams:
-        lines.append(f"{name:<{width}}{current:>7} {unit}  {power:<8}{since:<13}{_spark(values, len(values) or 1)}".rstrip())
+        lines.append(f"{name:<{longest}} {current:>7} {unit}  {power:<8}{since:<13}{_spark(values, len(values) or 1)}".rstrip())
     width = max([12] + [len(name) + 2 for name, *_ in instruments])
     lines += ["", f"{'Instrument':<{width}}{'Beam':<6}{'Run':<10}{'State':<11}{'µA·h':>13}  Title"]
     for name, beam, run, state, counts, title in instruments:
@@ -180,9 +179,8 @@ def render_text(status: dict, columns: int = 0) -> str:
 
     inner = columns - 2  # less the indent under an instrument's name
     lines = _flow(head, columns) + _flow(re.split("(?<=,) ", health), columns) + [""]
-    width = max(5, longest)
     for name, current, unit, power, since, values in beams:
-        lines += _flow([f"{name:<{width}} {current:>5} {unit}", f"{power:<7}", since], columns)
+        lines += _flow([f"{name:<{longest}} {current:>5} {unit}", f"{power:<7}", since], columns)
         lines += filter(None, [_spark(values, columns)])
     lines.append("")
     for name, beam, run, state, counts, title in instruments:

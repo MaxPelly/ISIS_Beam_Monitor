@@ -70,7 +70,7 @@ def beam_name(value: str) -> Optional[str]:
 
 @dataclass(frozen=True)
 class BeamTargetConfig:
-    """One beam target. The `[BEAM:<NAME>]` sections set the first three."""
+    """One beam target, from a `[BEAM:<NAME>]` section (which can't set unit or feed)."""
     name: str
     pv: str  # its beam current
     # Power cutoffs, in `unit`: off at or below the first; low below the second;

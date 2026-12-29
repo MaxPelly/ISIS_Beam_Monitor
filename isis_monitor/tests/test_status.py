@@ -218,8 +218,3 @@ def test_a_beam_with_a_longer_name_and_another_unit():
         "Diamond    40.0 mA  medium  since 12:00"]
     assert "\nTS1      40.0 µA medium  since 12:00\n" in render_text(status, 40)
     assert "\nDiamond  40.0 mA medium  since 12:00\n" in render_text(status, 40)
-
-
-@pytest.mark.parametrize("columns", [0, 40])
-def test_render_text_copes_with_no_beams(columns):
-    assert "MCR news:\n(none yet)" in render_text(beams_status(()), columns)

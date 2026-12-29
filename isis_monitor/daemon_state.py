@@ -29,7 +29,7 @@ class DaemonState:
     (it isn't thread-safe)."""
 
     def __init__(self, instrument_names: Iterable[str] = (), beams: Tuple[BeamTargetConfig, ...] = DEFAULT_BEAMS):
-        self.beams = tuple(beams)
+        self.beams = beams
         self.beam_states: Dict[str, Dict[str, object]] = {
             beam.name: {"current": 0.0, "power": "unknown"} for beam in self.beams
         }
