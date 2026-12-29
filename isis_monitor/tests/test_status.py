@@ -263,17 +263,24 @@ def test_render_text_on_a_narrow_terminal_splits_no_word_and_drops_nothing(colum
     status = awkward_status()
     text = render_text(status, columns)
     lines = text.splitlines()
-    assert [line for line in lines if _cells(line) > columns] == [line for line in lines if "https" in line and columns < 80]
+    assert all(len(line.split()) == 1 for line in lines if _cells(line) > columns)  # one word wider than the terminal
     assert "TS1   1152.3 µA high    since 12:00" in text and "TS2       ? µA unknown" in text
     spark = lines[next(i for i, line in enumerate(lines) if line.startswith("TS1")) + 1]
     assert len(spark) == {35: 29, 40: 36}.get(columns, 48)
     assert spark[0] == "_" and spark[-1] in "█·" and "··" in spark and spark.strip("_").startswith("·")  # still 24h, zeros and gap
     lost = set(render_text(status).split()) - set(text.split())
-    assert {w for w in lost if "x" not in w and not set(w) <= set("·_▁▂▃▄▅▆▇█")} == {"Instrument", "Run", "State", "Title"}
-    assert "\n  65.2/≈130 µA·h\n  Bi2Te3 at 1.5 K" in text and "\n  12345.6/≈20000 µA·h\n" in text
-    assert "WISH  TS1  run -  state ?\n  ? µA·h\n" in text
-    assert "  " + ("x" * 39)[:columns - 3] + "…" in lines  # cut at the terminal's width, if not already
+    assert {w for w in lost if "…" not in w and not set(w) <= set("·_▁▂▃▄▅▆▇█")} == {"Instrument", "Run", "State", "Title"}
+    assert "Bi2Te3 at 1.5 K and 12.0 GPa, second loading, long count" in " ".join(text.split())  # not cut
+    assert "  " + "x" * 60 in lines
+    assert ("RUNNING\n  65.2/≈130 µA·h\n" if columns < 60 else "RUNNING  65.2/≈130 µA·h\n") in text
+    assert "WISH  TS1  run -  state ?" in text
     assert "\n\nSee" in text  # the news keeps its line breaks
+
+
+@pytest.mark.parametrize("text, cells", [
+    ("", 0), ("65.2/≈130 µA·h", 14), ("▁█…", 3), ("\u4e2d\u6587", 4), ("\U0001f600", 2), ("e\u0301", 1), ("\uff21", 2)])
+def test_cells_counts_terminal_columns(text, cells):
+    assert _cells(text) == cells
 
 
 def test_render_text_is_wide_wherever_it_fits():

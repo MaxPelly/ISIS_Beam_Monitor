@@ -76,7 +76,7 @@ def terminal_columns() -> int:
     """The width of the terminal stdout is, or 0 if it isn't one or doesn't know."""
     try:
         return os.get_terminal_size(sys.stdout.fileno()).columns
-    except OSError:
+    except (AttributeError, OSError):  # stdout is None if closed (>&-)
         return 0
 
 

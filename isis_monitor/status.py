@@ -300,14 +300,6 @@ def _cells(text: str) -> int:
                2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
-def _cut(text: str, width: int) -> str:
-    if _cells(text) <= width:
-        return text
-    while text and _cells(text) >= width:
-        text = text[:-1]
-    return text + "…"
-
-
 def _flow(pieces: Iterable[str], width: int, sep: str = " ") -> List[str]:
     """The non-empty `pieces` on as few lines of `width` columns as they fit, none of them split
     (so one that is wider, e.g. a URL, is left to the terminal to wrap)."""
@@ -348,9 +340,8 @@ def render_text(status: dict, columns: int = 0) -> str:
     instruments = []
     for inst in status["instruments"]:
         target = "" if inst["target"] is None else f"/{'≈' if inst['auto'] else ''}{inst['target']:.0f}"
-        title = inst["title"] if len(inst["title"]) <= TITLE_WIDTH else inst["title"][:TITLE_WIDTH - 1] + "…"
         instruments.append((inst["name"], inst["beam"], inst["run_number"] or "-", inst["run_state"] or "?",
-                            number(inst["counts"]) + target, title))
+                            number(inst["counts"]) + target, inst["title"]))
     seen = f" (since {local(status['mcr']['seen_at'], '%a %d %b %H:%M')})" if status["mcr"]["seen_at"] else ""
     news_head, news = f"MCR news{seen}:", status["mcr"]["news"] or "(none yet)"
 
@@ -360,6 +351,7 @@ def render_text(status: dict, columns: int = 0) -> str:
     width = max([12] + [len(name) + 2 for name, *_ in instruments])
     lines += ["", f"{'Instrument':<{width}}{'Beam':<6}{'Run':<10}{'State':<11}{'µA·h':>13}  Title"]
     for name, beam, run, state, counts, title in instruments:
+        title = title if len(title) <= TITLE_WIDTH else title[:TITLE_WIDTH - 1] + "…"
         lines.append(f"{name:<{width}}{beam:<6}{run:<10}{state:<11}{counts:>13}  {title}".rstrip())
     lines += ["", news_head]
     if not columns or max(map(_cells, lines)) <= columns:  # the news is free text, so has no say
@@ -369,11 +361,11 @@ def render_text(status: dict, columns: int = 0) -> str:
     lines = _flow(head, columns) + _flow(re.split("(?<=,) ", health), columns) + [""]
     for name, current, power, since, values in beams:
         lines += _flow([f"{name:<5} {current:>5} µA", f"{power:<7}", since], columns)
-        lines += [_spark(values, columns)] if any(v is not None for v in values) else []
+        lines += filter(None, [_spark(values, columns)])
+    lines.append("")
     for name, beam, run, state, counts, title in instruments:
-        lines += ["", "\n  ".join([*_flow([name, beam, f"run {run}", "state ?" if state == "?" else state], inner, "  "),
-                                   f"{counts} µA·h",
-                                   *_flow([_cut(word, inner) for word in title.split()], inner)])]
+        facts = [name, beam, f"run {run}", "state ?" if state == "?" else state, f"{counts} µA·h"]
+        lines.append("\n  ".join(_flow(facts, inner, "  ") + _flow(title.split(), inner)))
     lines += ["", *_flow(news_head.split(), columns)]
     for line in news.split("\n"):
         lines += _flow(line.split(), columns) or [""]

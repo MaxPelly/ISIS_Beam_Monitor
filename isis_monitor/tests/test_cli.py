@@ -1,5 +1,6 @@
 import contextlib
 import fcntl
+import json
 import logging
 import os
 import struct
@@ -11,6 +12,8 @@ import pytest
 
 from isis_monitor import cli
 from isis_monitor.daemon import SingleInstanceLock
+from isis_monitor.daemon_state import DaemonState
+from isis_monitor.status import build, render_text
 from isis_monitor.tests.helpers import (
     app_config,
     never_answers,
@@ -30,9 +33,23 @@ def test_terminal_columns_is_the_ttys_width_or_0(monkeypatch):
         assert cli.terminal_columns() == 40
         monkeypatch.setattr(cli.sys, "stdout", MagicMock(fileno=lambda: pipe))
         assert cli.terminal_columns() == 0
+        monkeypatch.setattr(cli.sys, "stdout", None)  # closed, with >&-
+        assert cli.terminal_columns() == 0
     finally:
         for fd in (master, tty, read, pipe):
             os.close(fd)
+
+
+@pytest.mark.parametrize("columns", [40, 50, 200])
+async def test_status_fits_the_terminal_but_its_json_ignores_it(tmp_path, capsys, monkeypatch, columns):
+    status = build(DaemonState(instrument_names=[]), {}, 60)
+    monkeypatch.setattr(cli, "terminal_columns", lambda: columns)
+    async with serving(tmp_path, status=lambda: status):
+        await cli.run_status(app_config(tmp_path))
+        assert capsys.readouterr().out == render_text(status, columns) + "\n"
+        await cli.run_status(app_config(tmp_path), as_json=True)
+        assert capsys.readouterr().out == json.dumps(status, indent=2, ensure_ascii=False) + "\n"
+    assert len({render_text(status, c) for c in (40, 50, 200)}) == 3  # so a fixed width would fail
 
 
 @pytest.mark.parametrize("runner, result, out", [
