@@ -21,6 +21,7 @@ from isis_monitor.beam import BeamMonitor
 from isis_monitor.config import (
     BEAM_NAMES,
     CHANNEL_MODES,
+    UNIX_URL,
     ConfigChangedError,
     ConfigError,
     editable_settings,
@@ -109,9 +110,6 @@ async def run_until_stopped(coro, stop_event: asyncio.Event) -> None:
     await asyncio.wait({task})
     if not task.cancelled():
         task.result()
-
-
-UNIX_URL = "unix:"
 
 
 def push_url(config) -> str:
