@@ -227,6 +227,7 @@ async def test_state_persistence_loop_samples_trims_and_persists(tmp_path):
     stop.set()
     await asyncio.wait_for(task, 1)
 
+    assert not store.conn.in_transaction  # the samples are committed with the snapshot
     rows = store.load_recent_samples(stale - timedelta(days=1))
     assert [r["target"] for r in rows if r["timestamp"] <= yesterday.isoformat()] == ["TS2"]  # kept 2 days
     assert {r["target"] for r in rows if r["timestamp"] > yesterday.isoformat()} == {"TS1"}  # TS2, Muons: no reading

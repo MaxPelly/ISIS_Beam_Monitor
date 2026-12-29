@@ -69,7 +69,7 @@ def test_refusals_are_warned_of_once_and_recovery_noted(caplog):
     caplog.set_level("INFO")
     publisher = StatusPublisher("http://x/ingest", SECRET, dict, 60, MagicMock())
     assert publisher.url == StatusPublisher("http://x/ingest/", SECRET, dict, 60, MagicMock()).url == "http://x/ingest/status"
-    for status in (204, 400, 400, 409, 204, 409, 503, 204, 401, 503, 401):
+    for status in (204, 400, 400, 400, 409, 204, 409, 503, 204, 401, 503, 401, 401):
         publisher._log(status, 0, 30)
     assert caplog.text.count("refuses the status: HTTP 400") == 1
     assert caplog.text.count("refuses the status: HTTP 401") == 1  # a busy site in between isn't a recovery
@@ -95,6 +95,7 @@ async def test_a_failing_build_is_logged_and_retried_and_a_lone_surrogate_sent_a
     ([204, 401, 401, 401, 401, 204], 30, None, 1),  # a refusal is warned of as such
     ([204, 503, 503, 503, 401, 204], 30, 90, 1),  # and says when it's over, once
     ([204, 401, 401, 401, 409, 503], 30, None, 1),  # even with a 409: not "not taken" at once
+    ([204, 503, 503, 503, 409], 30, 90, 0),  # which a 409 doesn't end
 ])
 async def test_a_site_that_keeps_not_taking_the_status_is_warned_of_once(caplog, replies, interval_s, warned_at, again):
     caplog.set_level("INFO")
