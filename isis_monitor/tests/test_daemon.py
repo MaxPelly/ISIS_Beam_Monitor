@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,7 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from isis_monitor import cli, daemon, messages
-from isis_monitor.config import DEFAULT_BEAMS, InstrumentConfig
+from isis_monitor.config import DEFAULT_BEAMS, DIAMOND_BEAM, InstrumentConfig
 from isis_monitor.daemon import SingleInstanceLock
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instrument import InstrumentTracker
@@ -24,6 +25,7 @@ from isis_monitor.publisher import OutageWatch
 from isis_monitor.runs import RunInfo
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.tests.helpers import (
+    DIAMOND_FRAMES,
     SECRET,
     FakePVWS,
     app_config,
@@ -123,13 +125,13 @@ def _saved_instrument(inst: InstrumentConfig, rb: str = "", **run) -> dict:
 
 
 def test_build_channels_only_configured_webhooks_or_dummy_everywhere(tmp_path):
-    beam, exp, mcr = daemon.build_channels(
+    beam, exp, mcr, diamond = daemon.build_channels(
         app_config(tmp_path, beam_teams_url="http://beam", news_teams_url="http://news", webhook_timeout=3),
         dummy=False,
     )
     assert [n.webhook_url for n in beam.notifiers] == ["http://beam"]
     assert beam.notifiers[0].timeout == 3
-    assert exp.notifiers == []
+    assert exp.notifiers == diamond.notifiers == []
     assert isinstance(mcr.notifiers[0], TeamsNotifier)
 
     for ch in daemon.build_channels(app_config(tmp_path, beam_teams_url="http://x"), dummy=True):
@@ -147,6 +149,7 @@ def test_build_channels_shares_one_push_webhook_and_session(tmp_path):
     assert (push.webhook_url, push.secret, push.timeout) == ("http://push", b"s" * 32, 1)
     assert [type(n) for n in channels[0].notifiers] == [TeamsNotifier, WebhookNotifier]
     assert channels[0].notifiers[0]._session is push._session is session
+    assert channels[3].notifiers == [push]  # Diamond's: never Teams
 
 
 # The Teams payload's channel, which Power Automate flows route on, for one
@@ -187,7 +190,7 @@ async def test_teams_channel_field_is_unchanged_for_every_kind_of_card(tmp_path)
         tmp_path, beam_teams_url="http://beam", experiment_teams_url="http://exp", news_teams_url="http://news",
         instruments=[InstrumentConfig("PEARL", 100, "TS1"), InstrumentConfig("WISH", 100, "TS2", channel="instrument")],
     )
-    beam, exp, mcr = daemon.build_channels(config, dummy=False)
+    beam, exp, mcr, _diamond = daemon.build_channels(config, dummy=False)
     channels = {"beam": beam, "exp": exp, "mcr": mcr}
     posted = []
 
@@ -479,6 +482,84 @@ async def test_run_daemon_publishes_no_status_when_dummy_or_without_a_push_url(t
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
             pass
     publisher.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Diamond's beam
+# ---------------------------------------------------------------------------
+
+@contextlib.asynccontextmanager
+async def two_feeds(tmp_path, isis=(), diamond=()):
+    """Two PVWS servers, a site and Teams (see outage_site), and a config for
+    them with every beam."""
+    async with FakePVWS(isis) as isis_ws, FakePVWS(diamond) as diamond_ws, outage_site(204) as site:
+        yield isis_ws, diamond_ws, site, app_config(
+            tmp_path, isis_websocket_url=isis_ws.url, diamond_websocket_url=diamond_ws.url,
+            beams=(*DEFAULT_BEAMS, DIAMOND_BEAM), beam_teams_url=site.url("/beam"), experiment_teams_url=site.url("/exp"),
+            news_teams_url=site.url("/news"), push_url=site.url("/ingest"), push_secret=SECRET, debounce_seconds=0.05)
+
+
+def reading(beam, value):
+    return {"type": "update", "pv": beam.pv, "value": value}
+
+
+async def get_status(config):
+    return (await ipc_request(Path(config.daemon_socket_path), {"method": "get_status"}))["status"]
+
+
+TS1 = DEFAULT_BEAMS[0]
+
+
+async def test_diamond_is_in_the_status_and_reconnects_with_isis(tmp_path):
+    async with two_feeds(tmp_path, [reading(TS1, 150.0)], DIAMOND_FRAMES) as (isis_ws, diamond_ws, site, config):
+        async with running_daemon(config, LIVE_ARGS):
+            await wait_until(lambda: len(site.pushed) == 2)  # both beams' first readings
+            status = await get_status(config)
+            reply = await ipc_request(Path(config.daemon_socket_path), {"method": "command", "name": "force_reconnect_all"})
+            await wait_until(lambda: (isis_ws.connections, diamond_ws.connections) == (2, 2))
+    assert [(b["name"], b["unit"]) for b in status["beams"]] == [
+        ("TS1", "µA"), ("TS2", "µA"), ("Muons", "µA"), ("Diamond", "mA")]
+    assert [(b["power"], b["current"], b["since"] is None) for b in status["beams"]] == [
+        ("high", 150.0, False), ("unknown", None, True), ("unknown", None, True), ("off", 0.0, False)]
+    assert (status["health"]["beam"], status["health"]["diamond"]) == ("connected", "connected")
+    assert set(reply["result"]) == {"beam", "diamond", "mcr"}
+    assert reply["result"]["beam"] is reply["result"]["diamond"] is True
+
+
+@pytest.mark.parametrize("with_diamond", [True, False])
+async def test_diamonds_cards_go_only_to_phones_and_isiss_dont_change(tmp_path, with_diamond):
+    trip = [[reading(beam, value) for value in (300.0, 0.0)] for beam in (TS1, DIAMOND_BEAM)]
+    ts1 = ["🛰️ Monitor online: TS1 is high", "🔴 TS1 ⬇️ high → off"]
+    async with two_feeds(tmp_path, *trip) as (_isis_ws, diamond_ws, site, config):
+        if not with_diamond:
+            config = replace(config, diamond_websocket_url="", beams=DEFAULT_BEAMS)
+        async with running_daemon(config, LIVE_ARGS):
+            await wait_until(lambda: len(site.pushed) == (4 if with_diamond else 2) and len(site.cards) == 2)
+    # (Stopping sends what's queued, so any other card would have come by now.)
+    assert [(path, channel) for path, channel, _ in site.cards] == [("/beam", "TS1")] * 2
+    online, off = (summary for _, _, summary in site.cards)
+    assert online.startswith(f"{ts1[0]} | Current: 300.000 uA | ")
+    assert off.startswith(f"{ts1[1]} | TS1 beam moved from high to off. | Current: 0.000 uA | Previous: 300.000 uA | ")
+    assert [t for t in site.pushed if "TS1" in t] == [title.split(" ", 1)[1] for title in ts1]
+    assert [t for t in site.pushed if "TS1" not in t] == (
+        ["Monitor online: Diamond is high", "Diamond ⬇️ high → off"] if with_diamond else [])
+    assert bool(diamond_ws.connections) is with_diamond
+
+
+async def test_diamond_can_be_switched_off_and_on_between_restarts(tmp_path):
+    async with two_feeds(tmp_path, [reading(TS1, 150.0)], [reading(DIAMOND_BEAM, 300.0)]) as (*_, config):
+        async with running_daemon(replace(config, sample_interval=0.02)):
+            await wait_until(lambda: {r["target"] for r in _persisted_samples(tmp_path / "state.db")} == {"TS1", "Diamond"})
+        async with running_daemon(replace(config, diamond_websocket_url="", beams=DEFAULT_BEAMS)):
+            status = await get_status(config)
+        assert [b["name"] for b in status["beams"]] == ["TS1", "TS2", "Muons"] and "diamond" not in status["health"]
+        assert "Diamond" not in _saved_snapshot(tmp_path / "state.db")["beam_states"]
+        async with running_daemon(config) as (task, _stop):  # its first sample is a minute away, so any history is restored
+            history = (await get_status(config))["beams"][3]["history"]["values"]
+            assert {current for current, _ in history} == {None, 300.0}
+            while (await get_status(config))["beams"][3]["power"] != "high":
+                await asyncio.sleep(0.01)
+            assert not task.done()
 
 
 # ---------------------------------------------------------------------------

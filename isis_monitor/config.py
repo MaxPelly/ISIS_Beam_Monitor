@@ -17,10 +17,10 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("isis_monitor.config")
 
-# The three beam targets, by the one name used everywhere: config, state,
-# cards, push topics and the Teams channel.
+# ISIS's three beam targets, by the one name used everywhere: config, state,
+# cards, push topics and the Teams channel. An instrument's is one of these.
 BEAM_NAMES = ("TS1", "TS2", "Muons")
-_BEAM_ALIASES = {"ts1": "TS1", "ts2": "TS2", "muon": "Muons", "muons": "Muons"}
+_BEAM_ALIASES = {"ts1": "TS1", "ts2": "TS2", "muon": "Muons", "muons": "Muons", "diamond": "Diamond"}
 BEAM_SECTION_PREFIX = "BEAM:"
 
 # Teams payload channel for an instrument's run cards: "experiment" sends the
@@ -64,7 +64,7 @@ _INSTRUMENT_NAME_RE = re.compile(r"[A-Z0-9_-]+")
 
 
 def beam_name(value: str) -> Optional[str]:
-    """The beam target a config value names (any case; "Muon" too), or None."""
+    """The beam a config value names (any case; "Muon" too), or None."""
     return _BEAM_ALIASES.get(value.strip().lower())
 
 
@@ -85,7 +85,10 @@ DEFAULT_BEAMS = (
     BeamTargetConfig("TS2", "AC:TS2:BEAM:CURR", (0.0, 10.0, 30.0)),
     BeamTargetConfig("Muons", "AC:MUON:BEAM:CURR", (0.0, 2.0, 5.0)),
 )
+# Diamond Light Source's stored beam, watched only if diamond_websocket_url is set
+DIAMOND_BEAM = BeamTargetConfig("Diamond", "SR-DI-DCCT-01:SIGNAL", (1.0, 100.0, 200.0), unit="mA", feed="diamond")
 _BEAM_KEYS = ("pv", "boundaries")
+FEED_URL_SETTINGS = {"beam": "isis_websocket_url", "diamond": "diamond_websocket_url"}  # each feed's, in [DATA]
 
 
 class ConfigError(Exception):
@@ -150,6 +153,7 @@ class InstrumentConfig:
 class AppConfig:
     mcr_news_url: str = _ini("DATA", "")
     isis_websocket_url: str = _ini("DATA", "")
+    diamond_websocket_url: str = _ini("DATA", "")  # blank: Diamond's beam isn't watched
     mcr_page_url: str = _ini("DATA", "")  # optional "Open MCR news" button link
 
     # Blank webhook URL disables that channel's Teams notifier.
@@ -168,7 +172,7 @@ class AppConfig:
     # The beam_target for instruments that don't set one and that CS:INSTLIST
     # doesn't put on TS1, TS2 or MUON (or doesn't list)
     instrument_target: str = _ini("PVS", "TS1")
-    # From the [BEAM:<NAME>] sections, in BEAM_NAMES order
+    # From the [BEAM:<NAME>] sections, in BEAM_NAMES order, then Diamond's if it's watched
     beams: Tuple[BeamTargetConfig, ...] = DEFAULT_BEAMS
 
     mcr_poll_interval: float = _ini("TIMEOUTS_INTERVALS", 60.0)
@@ -241,16 +245,17 @@ def _unknown_settings(parser: configparser.ConfigParser, config_path: Path) -> L
     return [f"{config_path}: ignoring unknown setting(s): {', '.join(unknown)}"] if unknown else []
 
 
-def _read_beams(parser: configparser.ConfigParser) -> Tuple[BeamTargetConfig, ...]:
-    """DEFAULT_BEAMS, with any [BEAM:<NAME>] section's settings applied."""
-    beams = {b.name: b for b in DEFAULT_BEAMS}
+def _read_beams(parser: configparser.ConfigParser, diamond: bool) -> Tuple[BeamTargetConfig, ...]:
+    """DEFAULT_BEAMS, and DIAMOND_BEAM if `diamond`, with any [BEAM:<NAME>]
+    section's settings applied. Diamond's are checked either way."""
+    beams = {b.name: b for b in (*DEFAULT_BEAMS, DIAMOND_BEAM)}
     seen = set()
     for section in parser.sections():
         if not section.upper().startswith(BEAM_SECTION_PREFIX):
             continue
         name = beam_name(section[len(BEAM_SECTION_PREFIX):])
         if name is None:
-            raise ConfigError(f"[{section}] must name a beam target: {', '.join(BEAM_NAMES)}")
+            raise ConfigError(f"[{section}] must name a beam target: {', '.join(beams)}")
         if name in seen:
             raise ConfigError(f"Beam target {name} is configured more than once")
         seen.add(name)
@@ -263,7 +268,7 @@ def _read_beams(parser: configparser.ConfigParser) -> Tuple[BeamTargetConfig, ..
             except ValueError as exc:
                 raise ConfigError(f"[{section}] boundaries {exc}") from exc
         beams[name] = replace(beams[name], **changes)
-    return tuple(beams[name] for name in BEAM_NAMES)
+    return tuple(b for b in beams.values() if diamond or b.feed != DIAMOND_BEAM.feed)
 
 
 def _read_instruments(
@@ -475,7 +480,8 @@ def parse_config(parser: configparser.ConfigParser, config_path: Path) -> AppCon
                           f"path can be ({MAX_SOCKET_PATH} bytes); set a shorter one")
     if "instrument_target" in values:
         values["instrument_target"] = beam_name(values["instrument_target"]) or values["instrument_target"]
-    config = AppConfig(**values, beams=_read_beams(parser), warnings=_unknown_settings(parser, config_path))
+    config = AppConfig(**values, beams=_read_beams(parser, diamond=bool(values.get("diamond_websocket_url"))),
+                       warnings=_unknown_settings(parser, config_path))
     config.instruments = _read_instruments(parser, config)
     _validate(config, config_path)
     return config

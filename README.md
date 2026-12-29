@@ -7,6 +7,7 @@ This is a Python application that monitors the status of the ISIS beam, experime
 ## Features
 
 - **Beam Updates**: Monitors the ISIS beam status and sends debounced state-change cards (with severity colour, emoji, current/previous readings and time-in-state) based on configurable thresholds. Correlated multi-target trips are called out in the same card.
+- **Diamond's Beam (optional)**: Watches Diamond Light Source's stored beam too, for phones only (see [Diamond's beam](#diamonds-beam)).
 - **Experiment Updates**: Tracks run starts/finishes on any number of instruments, each with its own notify threshold, using each instrument's total µA·h collected (`IN:<NAME>:DAE:TOTALUAMPS`): previous-run stats and the new run's target, collection rate and ETA, a warning if data collection stalls while that instrument's beam is on and its DAE is running (and a card when it resumes), and a summary of each experiment (runs, µA·h, duration) when the instrument's RB number changes or goes to "0" (no experiment).
 - **MCR News**: Fetches the latest Main Control Room (MCR) news and classifies each update's severity (good/attention/warning) by keyword, with an optional "Open MCR news" link.
 - **Daily Summary**: Sends a per-target uptime/trip/sparkline summary card to Teams once a day at a configurable time, with the runs and µA·h of each instrument on that target over the last 24h. The signed webhook (e.g. phones) gets one notification covering every target, without the sparklines.
@@ -103,6 +104,7 @@ Times are in seconds unless the key says minutes.
 |---|---|---|---|---|
 | `[DATA]` | `mcr_news_url` | none (**required**) | URL | The MCR news text feed. |
 | | `isis_websocket_url` | blank | PVWS WebSocket URL | The PV feed for beams and instruments; blank (logged as a warning) watches neither. |
+| | `diamond_websocket_url` | blank | PVWS WebSocket URL | The PV feed for Diamond's beam, `wss://pvws-public.diamond.ac.uk/pvws/pv`; blank doesn't watch it (see [Diamond's beam](#diamonds-beam)). |
 | | `mcr_page_url` | blank | URL | Link for an "Open MCR news" button on MCR cards; blank for none. |
 | `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards and the daily summary; blank disables it. |
 | | `experiment_teams_url` | blank | `https://` URL | Teams webhook for every instrument's run and experiment cards; blank disables it. |
@@ -130,12 +132,12 @@ Times are in seconds unless the key says minutes.
 | `[INSTRUMENT:<NAME>]` | `notify_counts` | none (**required**) | positive number, or `auto, <positive number>` | The run's target in total µA·h collected; `auto` sets it per run (see [Instruments](#instruments)). |
 | | `beam_target` | from `CS:INSTLIST` | `TS1`, `TS2`, `Muons` (any case; `Muon` too) | The beam reported on run cards and checked before stall warnings. Unset, it's the instrument's target station from `CS:INSTLIST`, else `[PVS] instrument_target`. |
 | | `channel` | `experiment` | `experiment`, `instrument` (any case) | The Teams payload `channel` of its cards: "Experiment Updates", or the instrument's name. |
-| `[BEAM:<NAME>]` | `pv` | `AC:TS1:BEAM:CURR`, `AC:TS2:BEAM:CURR`, `AC:MUON:BEAM:CURR` | PV name, different for each beam | The beam's current, in µA. |
-| | `boundaries` | TS1 `0, 50, 140`; TS2 `0, 10, 30`; Muons `0, 2, 5` | 3 finite numbers, in increasing order (equal allowed) | Power cutoffs in µA: off at or below the first, low below the second, medium below the third, else high. |
+| `[BEAM:<NAME>]` | `pv` | `AC:TS1:BEAM:CURR`, `AC:TS2:BEAM:CURR`, `AC:MUON:BEAM:CURR`; Diamond `SR-DI-DCCT-01:SIGNAL` | PV name, different for each beam | The beam's current, in µA (Diamond's in mA). |
+| | `boundaries` | TS1 `0, 50, 140`; TS2 `0, 10, 30`; Muons `0, 2, 5`; Diamond `1, 100, 200` | 3 finite numbers, in increasing order (equal allowed) | Power cutoffs in µA (Diamond's in mA): off at or below the first, low below the second, medium below the third, else high. |
 
 `<NAME>` in `[INSTRUMENT:<NAME>]` may contain letters, digits, `_` and `-` and is
-upper-cased; each instrument appears once. `[BEAM:<NAME>]` is `TS1`, `TS2` or `Muons`
-(any case; `Muon` too), once each.
+upper-cased; each instrument appears once. `[BEAM:<NAME>]` is `TS1`, `TS2`, `Muons` or
+`Diamond` (any case; `Muon` too), once each. Diamond can't be an instrument's `beam_target`.
 
 ### Instruments
 
@@ -178,9 +180,27 @@ used until 3 runs remain. The experiment is told apart by its RB number
 history starts again. The finishing
 card shows an auto target as e.g. "60.5 / 60 µA·h (auto)", and `status` as "≈60".
 
+### Diamond's beam
+
+To watch Diamond Light Source's stored beam as well as ISIS's, upgrade the push site
+first (see its README), as an older one refuses a status with a fourth beam. Then set
+
+```ini
+[DATA]
+diamond_websocket_url = wss://pvws-public.diamond.ac.uk/pvws/pv
+```
+
+and restart the daemon. Diamond then appears, in mA, in the status and in the phones'
+daily summary. Its notifications go only to `[PUSH] url`, never to Teams, and each phone
+opts in to them on the push site, which offers the topic once it has received one: the
+"Monitor online" one comes with the first reading. It has a connection of its own, so
+losing it doesn't affect ISIS's beams.
+
+To stop watching it, blank the URL and restart. Do that before going back to an older push site.
+
 ### Signed webhook (`[PUSH]`)
 
-Sends every notification, on all three channels, as HMAC-signed JSON to one URL as
+Sends every notification, on every channel, as HMAC-signed JSON to one URL as
 well as to Teams. It's meant for the optional companion
 [ISIS Push Site](https://github.com/MaxPelly/ISIS_Push_Site) (mobile push notifications,
 v2.0.0 or later), but any receiver that checks the signature will work. It also sends
@@ -188,6 +208,7 @@ the daemon's status (beams, instruments, MCR news, health), signed the same way,
 URL plus `/status` (e.g. `/ingest/status`), for the push site's Status page: within
 `[DAEMON] status_interval` (5s) of any change, and at least every 30s. The daily summary
 is sent here as one notification, not a card per beam as in Teams.
+Diamond's notifications are only sent here.
 
 The push site is installed on its own; its README covers setting it up, sharing the
 secret with the monitor, and inviting people's phones. With its standard layout, set
@@ -202,7 +223,7 @@ the hex HMAC-SHA256 of `<timestamp>.<body>` under the secret (the file's content
 surrounding whitespace, such as the trailing newline, removed). The body is a JSON
 object (`"v": 1`) holding the notification's `id`, `title`, `text`,
 `severity`, `urgency`, `emoji`, `facts`, `url`, `url_label`, `timestamp`
-(ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`, the instrument name, `MCR`
+(ISO 8601, UTC), `topic` (`TS1`/`TS2`/`Muons`/`Diamond`, the instrument name, `MCR`
 or `Summary`) and `monitor_version`. `urgency` is `high`, to wake a sleeping phone at
 once, for warnings and attention (e.g. a beam going off), a beam coming back on and all
 MCR news, and `normal` for the rest. Push sites before 2.1.0 ignore it and work out the same.
@@ -253,6 +274,9 @@ commands talk to it over its `[DAEMON] socket_path`, so they must run as the dae
 user with the same config file. For the [service](#running-as-a-service-systemd), the
 installed `isis-monitor` command sees to both: run `isis-monitor status`, `config`,
 `reconnect` or `stop` without a path.
+
+`reconnect` prints a line for each source, e.g. `PVWS: reconnecting`, with one for
+`Diamond PVWS` if the daemon watches Diamond.
 
 ### Editing the configuration
 
@@ -420,6 +444,7 @@ A plain `checkout AI_assisted_main` stays on the commit the local branch was at
 - **`Lock file already held`**: another daemon is running with this config (or another config shares its `lock_file`).
 - **`No answer from the daemon`**: check the daemon is running, and that the command runs as the daemon's user (it refuses any other, even root) with the same config file. For the service, use the installed `isis-monitor status`, which sees to both.
 - **`Configuration error: Could not read … config.ini` from your own account**: the service's config is readable only by `isis-monitor`. Use the installed `isis-monitor`, not a checkout's `.venv/bin/isis-monitor`; `type -a isis-monitor` shows which you're running.
+- **`no reading from PV …`**: a beam has given no reading a minute after connecting. Check its `[BEAM:<NAME>] pv`, or the PV may have no value at the moment.
 - **No live updates**: check the log for PVWS or MCR news errors; `isis-monitor reconnect` (by hand, with the config's path) forces a reconnect.
 
 ## Releases

@@ -57,6 +57,8 @@ async def test_status_fits_the_terminal_but_its_json_ignores_it(tmp_path, capsys
     (cli.run_stop, {"something": "else"}, "Daemon responded: {'something': 'else'}\n"),
     (cli.run_reconnect, {"beam": True, "mcr": False}, "PVWS: reconnecting\nMCR news: already reconnecting\n"),
     (cli.run_reconnect, {"beam": None, "mcr": True}, "PVWS: not configured\nMCR news: reconnecting\n"),
+    (cli.run_reconnect, {"beam": True, "diamond": False, "mcr": True},
+     "PVWS: reconnecting\nDiamond PVWS: already reconnecting\nMCR news: reconnecting\n"),
 ])
 async def test_commands_report_the_daemons_reply(tmp_path, capsys, runner, result, out):
     async with serving(tmp_path, command_handler=AsyncMock(return_value=result)):

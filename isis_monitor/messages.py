@@ -112,6 +112,7 @@ def beam_change(
     time_in_prev_state: timedelta,
     time_now: datetime,
     trip_note: str = "",
+    unit: str = "uA",
 ) -> Notification:
     """Build a card for a confirmed (debounced) beam state transition."""
     going_up = _STATE_ORDER[new_state] > _STATE_ORDER[prev_state]
@@ -141,8 +142,8 @@ def beam_change(
         severity=severity,
         emoji=emoji,
         facts=[
-            ("Current", f"{beam_val:.3f} uA"),
-            ("Previous", f"{prev_val:.3f} uA"),
+            ("Current", f"{beam_val:.3f} {unit}"),
+            ("Previous", f"{prev_val:.3f} {unit}"),
             ("% of high threshold", pct_of_high),
             (f"Was {prev_state} for", fmt_duration(time_in_prev_state)),
         ],
@@ -153,10 +154,10 @@ def beam_change(
     )
 
 
-def startup_status(beam: str, *, state: str, beam_val: float, time_now: datetime) -> Notification:
+def startup_status(beam: str, *, state: str, beam_val: float, time_now: datetime, unit: str = "uA") -> Notification:
     return Notification(
         title=f"Monitor online: {beam} is {state}",
-        text=f"Current: {beam_val:.3f} uA",
+        text=f"Current: {beam_val:.3f} {unit}",
         emoji="🛰️",
         timestamp=time_now,
         topic=beam,

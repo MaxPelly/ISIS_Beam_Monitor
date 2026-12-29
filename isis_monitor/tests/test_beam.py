@@ -16,9 +16,15 @@ from isis_monitor.beam import (
     _classify_ws_error,
     _PendingChange,
 )
-from isis_monitor.config import DEFAULT_BEAMS, AppConfig, InstrumentConfig
+from isis_monitor.config import DEFAULT_BEAMS, DIAMOND_BEAM, AppConfig, InstrumentConfig
 from isis_monitor.daemon_state import DaemonState
-from isis_monitor.tests.helpers import FakePVWS, fake_channel, running, wait_until
+from isis_monitor.tests.helpers import (
+    DIAMOND_FRAMES,
+    FakePVWS,
+    fake_channel,
+    running,
+    wait_until,
+)
 from isis_monitor.tests.test_instlist import encode
 from isis_monitor.tests.test_instrument import Live
 from isis_monitor.tests.test_runs import RUNNING, T0
@@ -66,6 +72,8 @@ def test_parse_current_and_power_labels(mock_config, mock_channels):
     m = make_monitor(mock_config, mock_channels)
     assert m._parse_current("123.4") == 123.4
     assert m._parse_current(0) == 0.0
+    for noise in (-0.0045, "-9.1E-4", -0.0):  # not "-0.0" on the page or cards
+        assert str(m._parse_current(noise)) == "0.0"
     for junk in ("NaN", "nan", "inf", "bad_string", None):
         assert m._parse_current(junk) is None
 
@@ -429,6 +437,9 @@ def test_classify_ws_error():
     for exc, kind in cases.items():
         assert _classify_ws_error(exc)[0] == kind, exc
     assert "HTTP 403" in _classify_ws_error(rejected_with(403))[1]
+    for exc in (rejected_with(403), InvalidURI("nope", "not a ws URL"), SecurityError("too many redirects")):
+        assert _classify_ws_error(exc)[1].endswith("check [DATA] isis_websocket_url")
+        assert _classify_ws_error(exc, "diamond_websocket_url")[1].endswith("check [DATA] diamond_websocket_url")
 
 
 async def test_run_loop_backs_off_only_for_persistent_problems(mock_config, mock_channels):
@@ -495,11 +506,107 @@ async def test_run_loop_logs_repeated_failures_once(mock_config, mock_channels, 
     assert "failed attempt(s) over" in caplog.text
 
 
-async def test_close_ws_quietly_logs_instead_of_raising(caplog):
+async def test_close_ws_quietly_logs_instead_of_raising(mock_config, mock_channels, caplog):
     ws = MagicMock()
     ws.close = AsyncMock(side_effect=RuntimeError("socket gone"))
-    await BeamMonitor._close_ws_quietly(ws)
+    await make_monitor(mock_config, mock_channels)._close_ws_quietly(ws)
     assert "Error closing WebSocket during reconnect: socket gone" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Diamond's beam, on a feed of its own
+# ---------------------------------------------------------------------------
+
+def with_diamond(mock_config, mock_channels, url="wss://diamond", sink=None):
+    """ISIS's monitor and Diamond's, of one config."""
+    config = replace(mock_config, diamond_websocket_url=url, beams=(*DEFAULT_BEAMS, DIAMOND_BEAM),
+                     debounce_seconds=DEBOUNCE_SECONDS)
+    return [BeamMonitor(config, *mock_channels, sink=sink, feed=feed) for feed in ("beam", "diamond")]
+
+
+async def test_diamonds_monitor_reads_only_its_beam(mock_config, mock_channels, caplog):
+    beam_channel, _ = mock_channels
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND_BEAM))
+    seen = []
+    async with FakePVWS(DIAMOND_FRAMES) as server:
+        isis, diamond = with_diamond(mock_config, mock_channels, server.url, sink=state)
+        handle_update = diamond._handle_update
+
+        async def record(data):
+            await handle_update(data)
+            seen.append(dict(state.beam_states["Diamond"]))
+        diamond._handle_update = record
+        with caplog.at_level("DEBUG", logger="isis_monitor.beam"):
+            async with running(diamond):
+                await wait_until(lambda: len(seen) == len(DIAMOND_FRAMES))
+                assert (state.health["diamond"], state.health["beam"]) == ("connected", "unknown")
+    assert server.subscriptions == [{"type": "subscribe", "pvs": [DIAMOND_BEAM.pv]}]
+    assert DIAMOND_BEAM.pv not in isis.routes and TS1_PV in isis.routes
+    assert (list(isis.beams), list(diamond.beams)) == (["TS1", "TS2", "Muons"], ["Diamond"])
+    assert isis.instruments and not diamond.instruments
+    # The first frame has no value, so says nothing of the beam; the noise is no current.
+    assert [s["power"] for s in seen] == ["unknown", "off", "off"]
+    assert str(seen[-1]["current"]) == "0.0"
+    (card,) = [c.args[0] for c in beam_channel.broadcast.call_args_list]
+    assert (card.title, card.text) == ("Monitor online: Diamond is off", "Current: 0.000 mA")
+    lines = [r.getMessage() for r in caplog.records if r.name == "isis_monitor.beam"]
+    assert lines and all(line.startswith("Diamond: ") for line in lines)
+
+
+async def test_trips_at_isis_and_diamond_are_not_linked(mock_config, mock_channels, caplog):
+    beam_channel, _ = mock_channels
+    isis, diamond = with_diamond(mock_config, mock_channels)
+    with caplog.at_level("INFO", logger="isis_monitor.beam"):
+        for value in (300.0, 0.0):
+            await isis._handle_update({"pv": TS1_PV, "value": value})
+            await diamond._handle_update({"pv": DIAMOND_BEAM.pv, "value": value})
+        await wait_until(lambda: beam_channel.broadcast.call_count == 4)
+    ts1, diamonds = (c.args[0] for c in beam_channel.broadcast.call_args_list[2:])
+    assert ts1.text == "TS1 beam moved from high to off."
+    assert diamonds.text == "Diamond beam moved from high to off."
+    assert (ts1.facts[1], diamonds.facts[1]) == (("Previous", "300.000 uA"), ("Previous", "300.000 mA"))
+    changes = [r.getMessage() for r in caplog.records if "State Change" in r.getMessage()]
+    assert [line.split(": ")[0] for line in changes] == ["State Change", "Diamond"]
+
+
+async def test_a_rejected_diamond_connection_names_its_setting(mock_config, mock_channels, caplog):
+    sink = MagicMock()
+    _isis, diamond = with_diamond(mock_config, mock_channels, sink=sink)
+    with patch("isis_monitor.beam.websockets.connect", side_effect=rejected_with(403)):
+        async with running(diamond):
+            await wait_until(lambda: sink.update_health.called)
+    sink.update_health.assert_called_once_with("diamond", "error")
+    assert ("Diamond: WebSocket PVWS rejected the connection (HTTP 403); check [DATA] diamond_websocket_url; "
+            "reconnecting in") in caplog.text
+
+
+@pytest.mark.parametrize("feed", [0, 1])
+async def test_a_beam_with_no_reading_after_a_minute_is_warned_of_once(mock_config, mock_channels, caplog, feed):
+    m = with_diamond(mock_config, mock_channels)[feed]
+    read, *silent = m.targets if feed == 0 else (None, *m.targets)
+    if read:
+        await m._handle_update({"pv": read.pv, "value": 0.0})
+    for bt in silent:
+        await m._handle_update({"pv": bt.pv, "value": "NaN"})  # not a reading
+    m._warn_of_missing_readings(T0)  # not connected yet
+    m._current_ws, m._connected_at = MagicMock(), T0
+    m._warn_of_missing_readings(T0 + timedelta(seconds=59))
+    assert not caplog.records
+    m._warn_of_missing_readings(T0 + timedelta(seconds=60))
+    m._warn_of_missing_readings(T0 + timedelta(seconds=120))
+    assert [r.getMessage() for r in caplog.records] == [
+        f"{bt.name}: no reading from PV {bt.pv} a minute after connecting; check [BEAM:{bt.name}] pv" for bt in silent]
+
+
+async def test_the_missing_reading_check_runs_in_the_loop(mock_config, mock_channels, caplog):
+    async with FakePVWS() as server:
+        _isis, diamond = with_diamond(mock_config, mock_channels, server.url)
+        with patch("isis_monitor.beam.COLLECTION_CHECK_INTERVAL", 0.01), \
+                patch("isis_monitor.beam.NO_READING_AFTER", timedelta(seconds=0.05)):
+            async with running(diamond):
+                await wait_until(lambda: "Diamond: no reading from PV" in caplog.text)
+                await asyncio.sleep(0.05)
+    assert caplog.text.count("no reading from PV") == 1
 
 
 # ---------------------------------------------------------------------------

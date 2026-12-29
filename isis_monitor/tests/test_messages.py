@@ -165,6 +165,11 @@ def test_beam_change_builder_facts_and_notes():
     assert beam_change("TS1", **kw(off, time_in_prev_state=timedelta(hours=1, minutes=5))).emoji == "🎉"
 
 
+def test_beam_cards_are_in_the_beams_unit():  # uA unless given, which the tests above check
+    assert beam_change("Diamond", **CHANGE, unit="mA").facts[:2] == [("Current", "150.000 mA"), ("Previous", "20.000 mA")]
+    assert startup_status("Diamond", state="high", beam_val=300.0, time_now=DT, unit="mA").text == "Current: 300.000 mA"
+
+
 def test_run_started_builder_facts():
     n = run_started("PEARL", **kw(STARTED, new_run_name="Run 12346", prev_run_name="Run 12345",
                                   prev_duration=timedelta(hours=2), target=128.0, target_note="auto, from 5 runs"))

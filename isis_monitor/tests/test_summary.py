@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from isis_monitor.config import AppConfig
+from isis_monitor.config import DEFAULT_BEAMS, DIAMOND_BEAM, AppConfig
 from isis_monitor.daemon import build_channels
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.messages import get_timezone
@@ -218,6 +218,15 @@ async def test_daily_summary_loop_survives_a_failing_summary(store, caplog, brok
         channel = await run_summary(store)
     assert (len(sent(channel, teams=True)), len(sent(channel, teams=False))) == (teams, phones)
     assert caplog.text.count("Failed to send") == caplog.text.count(logged) == 1  # not retried every tick
+
+
+async def test_daily_summary_tells_teams_nothing_of_diamond(store):
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND_BEAM))
+    state.history["Diamond"].append((noon() - timedelta(hours=1), 300.0, "high"))
+    channel = await run_summary(store, state, now=noon(), sample_interval=86400.0)
+    assert [n.beam for n in sent(channel, teams=True)] == ["TS1", "TS2", "Muons"]
+    (phones,) = sent(channel, teams=False)
+    assert phones.text.splitlines()[-1] == "Diamond: 100% up, 0 trips"
 
 
 async def test_daily_summary_is_a_card_per_beam_in_teams_and_one_push(store):

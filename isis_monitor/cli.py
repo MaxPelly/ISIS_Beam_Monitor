@@ -92,8 +92,9 @@ async def run_reconnect(config) -> None:
     """Make the daemon reconnect to PVWS and re-read the MCR news."""
     response = await request_or_exit(config, {"method": "command", "name": "force_reconnect_all"})
     result = response["result"]
-    for name, label in (("beam", "PVWS"), ("mcr", "MCR news")):
-        print(f"{label}: {({True: 'reconnecting', False: 'already reconnecting', None: 'not configured'})[result[name]]}")
+    for name, label in (("beam", "PVWS"), ("diamond", "Diamond PVWS"), ("mcr", "MCR news")):
+        if name in result:  # no diamond if it's not configured, or from an older daemon
+            print(f"{label}: {({True: 'reconnecting', False: 'already reconnecting', None: 'not configured'})[result[name]]}")
 
 
 async def run_config(config) -> None:
