@@ -145,6 +145,19 @@ async def test_daily_summary_loop_sends_one_card_per_target_once_summary_time_is
     assert [n.title for n in sent(channel, teams=False)] == ["Daily beam summary"] * bool(cards)
 
 
+async def test_daily_summary_reports_the_days_history(store):
+    state = DaemonState()
+    for i in range(24):  # hourly: on for 12 hours, off for 6, then on
+        off = 12 <= i < 18
+        state.history["TS1"].append((noon() - timedelta(hours=24 - i), 0.0 if off else 100.0, "off" if off else "high"))
+    channel = await run_summary(store, state, now=noon(), sample_interval=3600.0)
+    facts = dict(sent(channel, teams=True)[0].facts)
+    assert (facts["Uptime"], facts["Trips"], facts["Longest continuous on"]) == ("75%", "1", "12h 0m")
+    assert facts["Sparkline"].strip() == "█" * 12 + " " * 6 + "█" * 6
+    (phones,) = sent(channel, teams=False)
+    assert phones.text.splitlines()[0] == "TS1: 75% up, 1 trip"
+
+
 async def test_daily_summary_last_sent_date_is_kept_across_restarts(tmp_path):
     """Restarting the daemon after summary_time doesn't send the day's cards a
     second time; a corrupt saved date is taken as not sent today."""

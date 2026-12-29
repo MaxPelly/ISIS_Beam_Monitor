@@ -181,13 +181,13 @@ card shows an auto target as e.g. "60.5 / 60 µA·h (auto)", and `status` as "�
 ### Signed webhook (`[PUSH]`)
 
 Sends every notification, on all three channels, as HMAC-signed JSON to one URL as
-well as to Teams. The daily summary is one notification here, not a card per beam as in
-Teams. It's meant for the optional companion
+well as to Teams. It's meant for the optional companion
 [ISIS Push Site](https://github.com/MaxPelly/ISIS_Push_Site) (mobile push notifications,
 v2.0.0 or later), but any receiver that checks the signature will work. It also sends
 the daemon's status (beams, instruments, MCR news, health), signed the same way, to the
 URL plus `/status` (e.g. `/ingest/status`), for the push site's Status page: within
-`[DAEMON] status_interval` (5s) of any change, and at least every 30s.
+`[DAEMON] status_interval` (5s) of any change, and at least every 30s. The daily summary
+is sent here as one notification, not a card per beam as in Teams.
 
 The push site is installed on its own; its README covers setting it up, sharing the
 secret with the monitor, and inviting people's phones. With its standard layout, set

@@ -257,11 +257,11 @@ def test_combined_daily_summary_has_a_line_per_beam_and_every_beams_facts():
     n = combined_daily_summary({
         "TS1": kw(DAY, uptime_pct=98.2, trips=2, instrument_runs={"PEARL": (6, 512.34), "SXD": (0, 0.0)}),
         "TS2": kw(DAY, uptime_pct=100.0, trips=1, coverage_pct=99.5),
-        "Muons": kw(DAY, uptime_pct=71.0, trips=5, longest_on_streak=timedelta(hours=5, minutes=30), coverage_pct=62.4),
+        "Muons": kw(DAY, uptime_pct=71.0, trips=5, longest_on_streak=timedelta(hours=5, minutes=30), coverage_pct=98.4),
         "Diamond": kw(NO_DATA, instrument_runs={"I15": (1, 60.0)}),  # runs seen though the beam wasn't
         "Other": kw(NO_DATA, instrument_runs={"IDLE": (0, 0.0)}),
     }, time_now=DT)
-    assert n.text == ("TS1: 98% up, 2 trips\nTS2: 100% up, 1 trip\nMuons: 71% up, 5 trips (data for 62%)\n"
+    assert n.text == ("TS1: 98% up, 2 trips\nTS2: 100% up, 1 trip\nMuons: 71% up, 5 trips (data for 98%)\n"
                       "Diamond: no data\nOther: no data")
     assert n.facts == [
         ("TS1 longest on", "10h 0m"),
