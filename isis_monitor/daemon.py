@@ -305,12 +305,13 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
         unsent = math.ceil(StatusPublisher.HEARTBEAT / config.status_interval) * config.status_interval
         return build_status(state, {name: b.since for name, b in beam_monitor.beams.items()}, unsent)
 
-    # Teams hears of a push site outage straight from here: the push notifier would queue it behind the outage.
-    beam_teams = next((n for n in beam_channel.notifiers if isinstance(n, TeamsNotifier)), None)
+    # A push site outage goes to Teams as MCR news does, but straight from here: the channel's
+    # push notifier would queue it behind the outage.
+    news_teams = next((n for n in mcr_channel.notifiers if isinstance(n, TeamsNotifier)), None)
 
     async def announce_outage(notification: Notification) -> None:
         logger.info(f"Telling Teams: {notification.to_summary()}")
-        beam_teams.queue(notification, beam_channel.name)
+        news_teams.queue(notification, mcr_channel.name)
 
         def _save(snap):
             store.upsert_snapshot("daemon_state", snap)
@@ -320,14 +321,14 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
         except Exception:
             logger.exception("Failed to save the push site's state; will retry with the next sample")
 
-    if not args.dummy and not (config.push_url and beam_teams):
+    if not args.dummy and not (config.push_url and news_teams):
         state.push_down_since = None  # nothing to watch, or to tell: an outage announced before is over
 
     loops = [beam_monitor.run, mcr_monitor.run]  # each run until stop_event
     if config.push_url and not args.dummy:
         publisher = StatusPublisher(
             push_url(config), config.push_secret, current_status, config.status_interval, push, config.push_timeout,
-            where=config.push_url, watch=OutageWatch(state, announce_outage) if beam_teams else None,
+            where=config.push_url, watch=OutageWatch(state, announce_outage) if news_teams else None,
         )
         loops.append(publisher.run)
 

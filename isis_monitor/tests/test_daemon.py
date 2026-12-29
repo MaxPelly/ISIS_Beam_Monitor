@@ -490,16 +490,16 @@ SINCE = "2026-12-28T22:10:00+00:00"  # of an outage announced by an earlier run
 
 @contextlib.asynccontextmanager
 async def outage_site(status):
-    """A push site and a Teams webhook in one server: `replies` holds the status
-    the site gives, `cards` each Teams card as (channel, summary), and `pushed`
-    the title of each notification for phones."""
+    """A push site and the beam and news Teams webhooks in one server: `replies`
+    holds the status the site gives, `cards` each Teams card as (path, channel,
+    summary), and `pushed` the title of each notification for phones."""
     server = MagicMock(replies=[status], cards=[], pushed=[])
 
     async def handle(request):
         body = await request.json()
-        if request.path == "/teams":
+        if request.path in ("/beam", "/news"):
             card = body["attachments"][0]["content"]
-            server.cards.append((card["channel"], card["summary"]))
+            server.cards.append((request.path, card["channel"], card["summary"]))
             return web.Response()
         if request.path == "/ingest":
             server.pushed.append(body["title"])
@@ -522,8 +522,8 @@ def _save_outage(tmp_path, since=SINCE):
 
 async def test_teams_hears_of_a_push_site_outage_and_its_end_across_a_restart(tmp_path):
     async with outage_site(503) as site:
-        config = app_config(tmp_path, beam_teams_url=site.url("/teams"), push_url=site.url("/ingest"),
-                            push_secret=b"s" * 32, status_interval=0.01)
+        config = app_config(tmp_path, beam_teams_url=site.url("/beam"), news_teams_url=site.url("/news"),
+                            push_url=site.url("/ingest"), push_secret=b"s" * 32, status_interval=0.01)
         async with running_daemon(config, LIVE_ARGS):
             await wait_until(lambda: site.cards)
             # Saved at once, not at the next sample or on stopping, so a crash doesn't lose it.
@@ -534,22 +534,22 @@ async def test_teams_hears_of_a_push_site_outage_and_its_end_across_a_restart(tm
             site.replies.append(204)
             await wait_until(lambda: len(site.cards) == 2)
             await wait_until(lambda: not _saved_snapshot(tmp_path / "state.db")["push_down_since"])
-    (channel, down), (_, back) = site.cards
-    assert channel == "Beam Updates"
+    (*down_to, down), (*back_to, back) = site.cards
+    assert down_to == back_to == ["/news", "MCR News"]  # as MCR news cards are
     assert down.startswith("⚠️ Push site down | Phones aren't getting notifications: the push site is failing (HTTP 503).")
     assert back.startswith("✅ Push site back")
     assert not site.pushed  # neither goes to the push site
 
 
-@pytest.mark.parametrize("dummy, teams, push, kept", [
+@pytest.mark.parametrize("dummy, news, push, kept", [
     (False, True, False, False),  # [PUSH] removed: the outage is over, unannounced
-    (False, False, True, False),  # no beam webhook to tell of it, nor of the failures now
+    (False, False, True, False),  # only a beam webhook: it isn't told of it, nor of the failures now
     (True, True, True, True),  # a dry run changes nothing
 ])
-async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(tmp_path, dummy, teams, push, kept):
+async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(tmp_path, dummy, news, push, kept):
     _save_outage(tmp_path)
     async with outage_site(503) as site:
-        config = app_config(tmp_path, beam_teams_url=site.url("/teams") if teams else "",
+        config = app_config(tmp_path, beam_teams_url=site.url("/beam"), news_teams_url=site.url("/news") if news else "",
                             push_url=site.url("/ingest") if push else "", push_secret=b"s" * 32, status_interval=0.01)
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
             await asyncio.sleep(0.2)
@@ -559,7 +559,7 @@ async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(t
 
 async def test_an_outage_is_announced_even_if_it_cant_be_saved(tmp_path, caplog):
     async with outage_site(503) as site:
-        config = app_config(tmp_path, beam_teams_url=site.url("/teams"), push_url=site.url("/ingest"),
+        config = app_config(tmp_path, news_teams_url=site.url("/news"), push_url=site.url("/ingest"),
                             push_secret=b"s" * 32, status_interval=0.01)
         with patch.object(SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
             async with running_daemon(config, LIVE_ARGS) as (task, _stop):

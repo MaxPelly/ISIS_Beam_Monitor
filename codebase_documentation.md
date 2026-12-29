@@ -47,7 +47,7 @@ The service runs as its own user, `isis-monitor`, from a root-owned `/opt/isis-b
 - **Clean remote text.** Text from PVWS, the MCR feed or webhook replies goes through `messages.strip_controls` before it's shown or logged.
 - **One notification per beam target.** Readers follow TS1, TS2 and Muons separately, so beam cards and daily summaries are never merged.
 - **Startup cards are intentional.** A target's first reading after the daemon starts always sends a card (`startup_status`).
-- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name, the push site's outage cards "Beam Updates" and MCR news "MCR News".
+- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name. MCR news and the push site's outage cards use "MCR News".
 - **The push site's outage cards go only to Teams.** The push notifier would queue them behind the outage they announce. The outage announced is in the snapshot, so a restart neither repeats it nor loses the all-clear.
 - **A run is identified by its run number (`DAE:RUNNUMBER`).** `RunTracker` decides when runs start, end and begin again (an abort keeps the number); `InstrumentTracker`, its listener, sends their cards. A run picked up mid-way or only seen ending gets no new-run card but is still recorded.
 - **A config save restarts the daemon in place.** After a successful `update_config`, `run_daemon` returns `True` and `restart_process()` re-execs the same command (same PID) with `ISIS_MONITOR_RESTARTED=1`. The config `revision` makes a retried save safe.

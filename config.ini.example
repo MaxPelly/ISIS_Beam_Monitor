@@ -24,7 +24,7 @@ isis_websocket_url = wss://ndaextweb4.nd.rl.ac.uk/pvws/pv
 beam_teams_url =
 # Every instrument's run and experiment cards.
 experiment_teams_url =
-# MCR news cards.
+# MCR news cards, and those saying the push site is down or back.
 news_teams_url =
 
 [PUSH]

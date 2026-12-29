@@ -15,7 +15,7 @@ This is a Python application that monitors the status of the ISIS beam, experime
 - **Dummy Notifier**: Includes a logging-based dummy notifier for testing and development without sending actual webhooks.
 - **Concurrent Execution**: Uses `asyncio` to run beam and news monitors concurrently for real-time responsiveness.
 - **Status**: With `[PUSH] url` set, the push site's Status page shows each beam with its last 24h, each instrument's run and progress towards its notify threshold (µA·h), the MCR news and the daemon's health. `isis-monitor status` prints the same on the host.
-- **Outage Card**: If the push site stops taking the status for 5 minutes, a Teams card on the beam channel says that phones aren't getting notifications, and another says when they are again (see [Signed webhook](#signed-webhook-push)).
+- **Outage Card**: If the push site stops taking the status for 5 minutes, a Teams card, tagged as MCR news, says that phones aren't getting notifications, and another says when they are again (see [Signed webhook](#signed-webhook-push)).
 - **Config Editor**: `isis-monitor config` edits the instruments and notification settings of the running daemon, which validates, saves and restarts itself to apply them.
 
 ## Requirements
@@ -105,9 +105,9 @@ Times are in seconds unless the key says minutes.
 | `[DATA]` | `mcr_news_url` | none (**required**) | URL | The MCR news text feed. |
 | | `isis_websocket_url` | blank | PVWS WebSocket URL | The PV feed for beams and instruments; blank (logged as a warning) watches neither. |
 | | `mcr_page_url` | blank | URL | Link for an "Open MCR news" button on MCR cards; blank for none. |
-| `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards, the daily summary and the push site's outage cards; blank disables it. |
+| `[WEBHOOKS]` | `beam_teams_url` | blank | `https://` URL | Teams webhook for beam cards and the daily summary; blank disables it. |
 | | `experiment_teams_url` | blank | `https://` URL | Teams webhook for every instrument's run and experiment cards; blank disables it. |
-| | `news_teams_url` | blank | `https://` URL | Teams webhook for MCR news cards; blank disables it. |
+| | `news_teams_url` | blank | `https://` URL | Teams webhook for MCR news and the push site's outage cards; blank disables it. |
 | `[PUSH]` | `url` | blank | `http://` or `https://` URL, or `unix:` and a socket's absolute path | Also POST every notification, signed, here, and the status to this URL plus `/status`; blank disables it. `unix:/run/isis-push-site/ingest.sock` posts to `/ingest` over the push site's socket. Plain `http://` to a non-local host is warned about. |
 | | `secret_file` | blank | file of 32 to 4096 characters | The shared signing secret; only the daemon reads it, and a world-readable file is warned about. Unset, the daemon reads systemd's `push-secret` credential (`LoadCredential=` in its unit), which it then needs. |
 | | `timeout` | 2 | 0.5 to 30 | Seconds before each push attempt is abandoned. |
@@ -214,18 +214,16 @@ longer `Retry-After` in the answer (up to 60s) is waited for. A retry keeps the 
 that has waited over 10 minutes is dropped with a warning in the log, rather than
 reaching phones as if new.
 
-If the site has taken no status for 5 minutes, a "Push site down" card on the beam channel's
-Teams webhook says why (it can't be reached, isn't answering, is failing or refuses the
-monitor) and since when. The 5 minutes count from the first failure. A success or two in
-between doesn't restart them, but the card waits until a minute after the last. "Push site
-back" follows once the site has taken every status for a minute. With a long
-`status_interval`, either comes with the first status sent after that. Restarting the daemon
-neither repeats the card nor loses the all-clear, but starts the 5 minutes of an outage not
-yet announced again. If Teams can't take the "down" card after the usual retries, it isn't
-sent again, but "Push site back" still says since when. Without `beam_teams_url` there are no
-cards, only the log's warnings. Both cards' `channel` is "Beam Updates", while every other
-card on that webhook has its beam target's name, so a flow that routes on `channel` needs a
-case for it.
+If the site has taken no status for 5 minutes, a "Push site down" card, sent to Teams as MCR
+news is (to `news_teams_url`, with the `channel` "MCR News"), says why (it can't be reached,
+isn't answering, is failing or refuses the monitor) and since when. The 5 minutes count from
+the first failure. A success or two in between doesn't restart them, but the card waits
+until a minute after the last. "Push site back" follows once the site has taken every status
+for a minute. With a long `status_interval`, either comes with the first status sent after
+that. Restarting the daemon neither repeats the card nor loses the all-clear, but starts the
+5 minutes of an outage not yet announced again. If Teams can't take the "down" card after
+the usual retries, it isn't sent again, but "Push site back" still says since when. Without
+`news_teams_url` there are no cards, only the log's warnings.
 
 ## Status page
 
