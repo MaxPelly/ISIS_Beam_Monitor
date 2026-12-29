@@ -49,7 +49,7 @@ class DaemonState:
         self.run_completions: Deque[Tuple[datetime, str, str, float]] = deque(maxlen=2000)
         # The last good CS:INSTLIST, so a restart starts with the right PV prefixes
         self.instlist: instlist.Instruments = {}
-        # Since when the push site has been down, if Teams has been told (see status.OutageWatch)
+        # Since when the push site has been down, if Teams has been told (see publisher.OutageWatch)
         self.push_down_since: Optional[datetime] = None
         self.health: Dict[str, str] = {
             "daemon": "starting",

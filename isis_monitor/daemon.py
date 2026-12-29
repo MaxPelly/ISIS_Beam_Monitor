@@ -39,7 +39,7 @@ from isis_monitor.notifiers import (
     TeamsNotifier,
     WebhookNotifier,
 )
-from isis_monitor.status import OutageWatch, StatusPublisher
+from isis_monitor.publisher import OutageWatch, StatusPublisher
 from isis_monitor.status import build as build_status
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.summary import daily_summary_loop

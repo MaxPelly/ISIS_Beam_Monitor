@@ -5,6 +5,8 @@ import pytest
 
 from isis_monitor.messages import (
     MCR_NEWS_EMOJI,
+    NO_ANSWER,
+    UNREACHABLE,
     Notification,
     Severity,
     beam_change,
@@ -280,9 +282,21 @@ def test_urgency_is_what_the_push_site_would_work_out(n, urgency):
     assert n.urgency == site_urgency(n) == urgency
 
 
+@pytest.mark.parametrize("code, phones, why", [
+    (NO_ANSWER, "Phones aren't", "isn't answering"),
+    (503, "Phones aren't", "is failing (HTTP 503)"),
+    (401, "Phones aren't", "refuses the monitor's signature (HTTP 401), e.g. for a wrong secret or clock"),
+    (404, "Phones may not be", "doesn't have the address the monitor sends to (HTTP 404)"),
+    (400, "Phones may not be", "refuses the monitor's status (HTTP 400)"),  # it may still take notifications
+])
+def test_push_site_down_says_why(code, phones, why):
+    assert push_site_down(code, since=DT, time_now=DT).text == (
+        f"{phones} getting notifications: the push site {why}. Teams still is.")
+
+
 def test_push_site_cards():
-    down = push_site_down("it can't be reached", phones="Phones aren't", since=DT, time_now=DT + timedelta(minutes=5))
-    assert down.to_plain_text() == ("⚠️ Push site down\nPhones aren't getting notifications: it can't be reached. Teams still is."
+    down = push_site_down(UNREACHABLE, since=DT, time_now=DT + timedelta(minutes=5))
+    assert down.to_plain_text() == ("⚠️ Push site down\nPhones aren't getting notifications: the push site can't be reached. Teams still is."
                                     "\nSince: Wed 23 Sep 14:05\nWed 23 Sep 14:10")
     back = push_site_back(since=DT, until=DT + timedelta(minutes=9), time_now=DT + timedelta(minutes=10))
     assert back.to_plain_text() == ("✅ Push site back\nPhones are getting notifications again. They may have missed some."

@@ -1,16 +1,22 @@
-"""Shared test helpers: polling, a fake PVWS server, an IPC server context."""
+"""Shared test helpers: polling, fake PVWS and push site servers, an IPC server context."""
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import json
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
 import websockets
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from isis_monitor import cli
 from isis_monitor.config import AppConfig
 from isis_monitor.ipc import IPCServer
 from isis_monitor.notifiers import NotificationChannel
+
+SECRET = b"s" * 32  # shared with the push site
 
 
 async def wait_until(predicate, timeout=2.0):
@@ -60,6 +66,29 @@ class FakePVWS:
     async def __aexit__(self, *exc):
         self._server.close()
         await self._server.wait_closed()
+
+
+def check_signature(headers, body: bytes) -> None:
+    """As the push site checks each request."""
+    signed = headers["X-Timestamp"].encode() + b"." + body
+    assert headers["X-Signature"] == hmac.new(SECRET, signed, hashlib.sha256).hexdigest()
+
+
+@contextlib.asynccontextmanager
+async def receiver(status=204):
+    """A push site stand-in recording each verified status it's sent."""
+    received = []
+
+    async def ingest_status(request):
+        body = await request.read()
+        check_signature(request.headers, body)
+        received.append(json.loads(body))
+        return web.Response(status=status)
+    app = web.Application()
+    app.router.add_post("/ingest/status", ingest_status)
+    async with TestServer(app) as server:
+        server.received = received
+        yield server
 
 
 @contextlib.asynccontextmanager
