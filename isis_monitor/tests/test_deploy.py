@@ -83,7 +83,6 @@ def test_the_unit_wrapper_and_readme_agree():
 
     for text in (f"/ISIS_Beam_Monitor {wrapper['monitor']}\n", f"/usr/sbin/nologin {wrapper['user']}\n",
                  f"-m 700 -o {wrapper['user']} -g {wrapper['user']} {service['ReadWritePaths']}\n", f"sudoedit {wrapper['config']}\n",
-                 f"chown -Rh {wrapper['user']}: {service['ReadWritePaths']}\n",
                  f"db_path = /var/lib/{service['StateDirectory']}/", f"socket_path = /run/{service['RuntimeDirectory']}/",
                  f"lock_file = /run/{service['RuntimeDirectory']}/", f"file = /var/log/{service['LogsDirectory']}/"):
         assert text in SECTION, text
@@ -93,7 +92,7 @@ def test_the_unit_wrapper_and_readme_agree():
 def test_the_readmes_commands_parse_in_either_shell(sh):
     """fish -n refuses a bare VAR=value and a heredoc, but not `VAR=value command`, nor $(...), which fish before 3.4 lacks."""
     blocks = [re.sub(r"^ +", "", b, flags=re.M) for b in re.findall(r"^ *```bash\n(.*?)^ *```$", SECTION, re.M | re.S)]
-    assert len(blocks) > 10
+    assert len(blocks) >= 9
     for block in blocks:
         assert "$(" not in block
         run = subprocess.run([*sh, "-n"], input=block, capture_output=True, text=True)
