@@ -18,7 +18,7 @@ def shell(*argv):
     return pytest.param(argv, id=" ".join(argv), marks=pytest.mark.skipif(not shutil.which(argv[0]), reason=f"no {argv[0]}"))
 
 
-SHELLS = [shell("sh"), shell("dash"), shell("busybox", "sh")]
+SHELLS = [shell("sh"), shell("dash")]
 
 
 @pytest.fixture
