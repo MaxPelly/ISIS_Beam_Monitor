@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 # Set in the environment of a daemon that re-exec'd itself (see restart_process).
 RESTARTED_ENV = "ISIS_MONITOR_RESTARTED"
+STATE_KEY = "daemon_state"  # what DaemonState's snapshot is saved under
 LOOP_STOP_TIMEOUT = 5.0  # seconds run_daemon's loops get to exit after stop_event
 CLOSE_TIMEOUT = 5.0  # seconds the notifiers get to send what's queued, on shutdown
 
@@ -183,8 +184,7 @@ async def state_persistence_loop(config, state: DaemonState, store: SQLiteStateS
             def _persist(rows, cutoff, snap):
                 store.write_samples(rows)
                 store.prune_older_than(cutoff)
-                store.upsert_snapshot("daemon_state", snap)
-                store.commit()
+                store.save_snapshot(STATE_KEY, snap)
 
             await store.run(_persist, rows, cutoff, snap)
         except Exception:  # not just sqlite3.Error: no failure here may stop the daemon
@@ -200,7 +200,7 @@ def open_store(path: Path) -> tuple:
         store = SQLiteStateStore(path)
         try:
             cutoff = datetime.now(timezone.utc) - HISTORY_WINDOW
-            return store, store.load_snapshot("daemon_state"), store.load_recent_samples(cutoff)
+            return store, store.load_snapshot(STATE_KEY), store.load_recent_samples(cutoff)
         except BaseException:
             store.close()
             raise
@@ -312,12 +312,8 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     async def announce_outage(notification: Notification) -> None:
         logger.info(f"Telling Teams: {notification.to_summary()}")
         news_teams.queue(notification, mcr_channel.name)
-
-        def _save(snap):
-            store.upsert_snapshot("daemon_state", snap)
-            store.commit()
         try:  # now, as a crash before the next sample would have it announced again
-            await store.run(_save, json.dumps(state.snapshot()))
+            await store.run(store.save_snapshot, STATE_KEY, json.dumps(state.snapshot()))
         except Exception:
             logger.exception("Failed to save the push site's state; will retry with the next sample")
 
@@ -360,8 +356,7 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
             snap = json.dumps(state.snapshot())
 
             def _close_db():
-                store.upsert_snapshot("daemon_state", snap)
-                store.commit()
+                store.save_snapshot(STATE_KEY, snap)
                 store.close()
 
             await store.run(_close_db)

@@ -113,11 +113,6 @@ def _load_last_sent(store: SQLiteStateStore) -> Optional[date]:
         return None
 
 
-def _save_progress(store: SQLiteStateStore, sent: date) -> None:
-    store.upsert_snapshot(LAST_SENT_KEY, sent.isoformat())
-    store.commit()
-
-
 async def daily_summary_loop(
     config: AppConfig,
     state: DaemonState,
@@ -175,7 +170,7 @@ async def daily_summary_loop(
             logger.exception("Failed to send the daily summary")
 
         try:
-            await store.run(_save_progress, store, last_sent_date)
+            await store.run(store.save_snapshot, LAST_SENT_KEY, last_sent_date.isoformat())
         except sqlite3.Error:
             # last_sent_date is still set in memory, so it isn't resent today.
             logger.exception("Failed to save daily summary state")

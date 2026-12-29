@@ -217,7 +217,7 @@ async def test_state_persistence_loop_samples_trims_and_persists(tmp_path):
         state.append_beam_sample("TS2", 1.0, "low", ts=ts)
     store = SQLiteStateStore(tmp_path / "state.db")
     store.write_samples([(stale, "TS2", 1.0, "low"), (yesterday, "TS2", 1.0, "low")])
-    store.commit()
+    store.conn.commit()
     stop = asyncio.Event()
 
     task = asyncio.create_task(daemon.state_persistence_loop(config, state, store, stop))
@@ -269,7 +269,7 @@ async def test_state_persistence_loop_survives_database_errors(tmp_path, caplog)
     stop = asyncio.Event()
 
     task = asyncio.create_task(daemon.state_persistence_loop(config, DaemonState(), store, stop))
-    await wait_until(lambda: store.commit.call_count >= 1)
+    await wait_until(lambda: store.save_snapshot.call_count >= 1)
     stop.set()
     await asyncio.wait_for(task, 1)
     assert "Failed to persist daemon state" in caplog.text
@@ -357,7 +357,7 @@ async def test_run_daemon_teardown_closes_each_notifier_once_then_the_session_wh
     with patch.object(daemon.Notifier, "close", autospec=True, side_effect=close), \
             patch.object(daemon.aiohttp.ClientSession, "close", autospec=True,
                          side_effect=lambda s: order.append("session")), \
-            patch.object(daemon.SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")), \
+            patch.object(daemon.SQLiteStateStore, "save_snapshot", side_effect=sqlite3.OperationalError("disk I/O")), \
             patch.object(daemon.IPCServer, "stop", side_effect=OSError("gone")) as stop_ipc:
         async with running_daemon(config, LIVE_ARGS):
             pass
@@ -376,8 +376,7 @@ async def test_run_daemon_restores_history_and_state_on_restart(tmp_path):
     saved = _saved_instrument(pearl, rb="A", number="00030", title="Run 30", begun_title="Run 30", started_at=ts,
                               last_counts=12.5, end_notified=True)
     store.write_samples([(ts, "TS2", 7.0, "low")])
-    store.upsert_snapshot("daemon_state", json.dumps({"mcr_news": "old news", "instruments": {"PEARL": saved}}))
-    store.commit()
+    store.save_snapshot("daemon_state", json.dumps({"mcr_news": "old news", "instruments": {"PEARL": saved}}))
     store.close()
 
     config = app_config(tmp_path, instruments=[pearl])
@@ -515,8 +514,7 @@ async def outage_site(status):
 
 def _save_outage(tmp_path, since=SINCE):
     store = SQLiteStateStore(tmp_path / "state.db")
-    store.upsert_snapshot("daemon_state", json.dumps({"push_down_since": since}))
-    store.commit()
+    store.save_snapshot("daemon_state", json.dumps({"push_down_since": since}))
     store.close()
 
 
@@ -561,7 +559,7 @@ async def test_an_outage_is_announced_even_if_it_cant_be_saved(tmp_path, caplog)
     async with outage_site(503) as site:
         config = app_config(tmp_path, news_teams_url=site.url("/news"), push_url=site.url("/ingest"),
                             push_secret=b"s" * 32, status_interval=0.01)
-        with patch.object(SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
+        with patch.object(SQLiteStateStore, "save_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
             async with running_daemon(config, LIVE_ARGS) as (task, _stop):
                 await wait_until(lambda: site.cards)
                 await wait_until(lambda: "Failed to save the push site's state" in caplog.text)
@@ -753,7 +751,7 @@ def not_a_database(db):
 def malformed(db):
     store = SQLiteStateStore(db)
     store.write_samples([(datetime.now(timezone.utc), "TS1", 1.0, "high")] * 2000)
-    store.commit()
+    store.conn.commit()
     store.close()
     data = db.read_bytes()
     db.write_bytes(data[:4096] + b"\xff" * (len(data) - 4096))  # a good header, its pages garbled

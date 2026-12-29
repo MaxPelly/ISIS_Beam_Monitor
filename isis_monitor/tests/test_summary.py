@@ -143,8 +143,7 @@ async def test_daily_summary_last_sent_date_is_kept_across_restarts(tmp_path):
     second time; a corrupt saved date is taken as not sent today."""
     now = datetime.now(timezone.utc)
     store = SQLiteStateStore(tmp_path / "summary.db")
-    store.upsert_snapshot(LAST_SENT_KEY, "yesterday-ish")
-    store.commit()
+    store.save_snapshot(LAST_SENT_KEY, "yesterday-ish")
     for expected in (3, 0):
         assert (await run_summary(store, now=now)).broadcast.call_count == expected
         assert store.load_snapshot(LAST_SENT_KEY) == now.astimezone(get_timezone()).date().isoformat()
@@ -174,7 +173,7 @@ async def test_daily_summary_loop_survives_database_errors(store, caplog):
     real_run = store.run
 
     async def failing_run(fn, *args):
-        if fn.__name__ in ("_load_last_sent", "_save_progress"):
+        if fn.__name__ in ("_load_last_sent", "save_snapshot"):
             raise sqlite3.OperationalError("database is locked")
         return await real_run(fn, *args)
 
