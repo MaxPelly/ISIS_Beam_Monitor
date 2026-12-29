@@ -24,7 +24,7 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - `mcr.py`: `MCRNewsMonitor` polls the MCR news page and backs off when fetches fail.
 - `messages.py`: `Notification`, one pure builder for each event, the shared formatting helpers and `strip_controls`.
 - `notifiers.py`: `TeamsNotifier` sends Adaptive Cards. `WebhookNotifier` sends signed JSON to the push site, retrying for about 2 minutes so that a short site restart doesn't lose any, and drops those queued for over 10 minutes. `NotificationChannel` passes each notification to its notifiers.
-- `status.py`: `build()` makes the status page's payload from `DaemonState`. `StatusPublisher` posts it when it changes (checked every `status_interval`) and at least every 30s, and `render_text()` formats it for `isis-monitor status`.
+- `status.py`: `build()` makes the status page's payload from `DaemonState`. `StatusPublisher` posts it when it changes (checked every `status_interval`) and at least every 30s, `OutageWatch` announces when the site stops taking it and when it's back, and `render_text()` formats it for `isis-monitor status`.
 - `summary.py`: `compute_summary()` and `daily_summary_loop` send the daily uptime card for each target.
 - `storage.py`: `SQLiteStateStore` stores beam samples and snapshots.
 - `config.py`: `AppConfig` and `parse_config()`, which checks all settings before the daemon starts. `editable_settings()` and `update_config_file()` let the daemon read and save the config.
@@ -37,7 +37,8 @@ MCR news (HTTP) ───┘     daemon         └─> push site: /ingest (card
 - **Clean remote text.** Text from PVWS, the MCR feed or webhook replies goes through `messages.strip_controls` before it's shown or logged.
 - **One notification per beam target.** Readers follow TS1, TS2 and Muons separately, so beam cards and daily summaries are never merged.
 - **Startup cards are intentional.** A target's first reading after the daemon starts always sends a card (`startup_status`).
-- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name and MCR news uses "MCR News".
+- **Teams channel.** Run and experiment cards go to "Experiment Updates" by default. An instrument with `channel = instrument` uses its own name instead. Beam cards use the target's name, the push site's outage cards "Beam Updates" and MCR news "MCR News".
+- **The push site's outage cards go only to Teams.** The push notifier would queue them behind the outage they announce. The outage announced is in the snapshot, so a restart neither repeats it nor loses the all-clear.
 - **A run is identified by its run number (`DAE:RUNNUMBER`).** `RunTracker` decides when runs start, end and begin again (an abort keeps the number); `InstrumentTracker`, its listener, sends their cards. A run picked up mid-way or only seen ending gets no new-run card but is still recorded.
 - **A config save restarts the daemon in place.** After a successful `update_config`, `run_daemon` returns `True` and `restart_process()` re-execs the same command (same PID) with `ISIS_MONITOR_RESTARTED=1`. The config `revision` makes a retried save safe.
 - **Failures stay contained.** Each loop catches and logs its own errors and keeps going: reconnects, backoff, retried writes, and the stall check runs separately for each tracker. Each notifier has its own queue and worker, so a slow or failing webhook holds up nothing else. If an exception does escape a loop, the daemon shuts down cleanly rather than continuing half-running.

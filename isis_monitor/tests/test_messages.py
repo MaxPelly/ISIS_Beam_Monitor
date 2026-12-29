@@ -16,6 +16,8 @@ from isis_monitor.messages import (
     fmt_time,
     get_timezone,
     mcr_news,
+    push_site_back,
+    push_site_down,
     run_finishing,
     run_restarted,
     run_started,
@@ -276,6 +278,16 @@ HOUR = timedelta(hours=1)
 ])
 def test_urgency_is_what_the_push_site_would_work_out(n, urgency):
     assert n.urgency == site_urgency(n) == urgency
+
+
+def test_push_site_cards():
+    down = push_site_down("it can't be reached", phones="Phones aren't", since=DT, time_now=DT + timedelta(minutes=5))
+    assert down.to_plain_text() == ("⚠️ Push site down\nPhones aren't getting notifications: it can't be reached. Teams still is."
+                                    "\nSince: Wed 23 Sep 14:05\nWed 23 Sep 14:10")
+    back = push_site_back(since=DT, until=DT + timedelta(minutes=9), time_now=DT + timedelta(minutes=10))
+    assert back.to_plain_text() == ("✅ Push site back\nPhones are getting notifications again. They may have missed some."
+                                    "\nDown since: Wed 23 Sep 14:05\nDown for: 9m\nWed 23 Sep 14:15")
+    assert (down.severity, back.severity) == (Severity.WARNING, Severity.GOOD)
 
 
 def test_sparkline_chars():

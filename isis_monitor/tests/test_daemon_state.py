@@ -87,6 +87,19 @@ def test_unusable_snapshots_leave_the_state_as_it_was(raw):
     assert state.snapshot() == before
 
 
+def test_an_announced_push_site_outage_survives_a_snapshot():
+    state = DaemonState()
+    assert state.snapshot()["push_down_since"] is None
+    since = datetime(2026, 12, 28, 22, 10, tzinfo=timezone.utc)
+    state.push_down_since = since
+    for saved, expected in ((state.snapshot(), since), ({"push_down_since": None}, None),
+                            ({}, None),  # from before 2.2.0
+                            ({"push_down_since": "junk"}, None), ({"push_down_since": 5}, None)):
+        restored = DaemonState()
+        restored.restore_from_snapshot_json(json.dumps(saved))
+        assert restored.push_down_since == expected
+
+
 def test_run_completions_are_recorded_and_totalled_for_configured_instruments():
     state = DaemonState(instrument_names=INSTRUMENTS)
     now = datetime.now(timezone.utc)

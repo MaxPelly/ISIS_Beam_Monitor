@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from isis_monitor import cli, daemon, messages
 from isis_monitor.config import DEFAULT_BEAMS, InstrumentConfig
@@ -19,6 +21,7 @@ from isis_monitor.instrument import InstrumentTracker
 from isis_monitor.ipc import ipc_request
 from isis_monitor.notifiers import DummyNotifier, TeamsNotifier, WebhookNotifier
 from isis_monitor.runs import RunInfo
+from isis_monitor.status import OutageWatch
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.tests.helpers import (
     FakePVWS,
@@ -287,7 +290,7 @@ def _persisted_samples(db):
 def _saved_snapshot(db) -> dict:
     store = SQLiteStateStore(db)
     try:
-        return json.loads(store.load_snapshot("daemon_state"))
+        return json.loads(store.load_snapshot("daemon_state") or "{}")
     finally:
         store.close()
 
@@ -442,8 +445,6 @@ async def test_run_daemon_publishes_the_status_with_a_push_url(tmp_path):
 
 
 async def test_a_unix_push_url_posts_over_that_socket(tmp_path):
-    from aiohttp import web
-
     from isis_monitor.tests.test_status import SECRET
     received = []
 
@@ -478,6 +479,93 @@ async def test_run_daemon_publishes_no_status_when_dummy_or_without_a_push_url(t
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
             pass
     publisher.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# A push site outage
+# ---------------------------------------------------------------------------
+
+SINCE = "2026-12-28T22:10:00+00:00"  # of an outage announced by an earlier run
+
+
+@contextlib.asynccontextmanager
+async def outage_site(status):
+    """A push site and a Teams webhook in one server: `replies` holds the status
+    the site gives, `cards` each Teams card as (channel, summary), and `pushed`
+    the title of each notification for phones."""
+    server = MagicMock(replies=[status], cards=[], pushed=[])
+
+    async def handle(request):
+        body = await request.json()
+        if request.path == "/teams":
+            card = body["attachments"][0]["content"]
+            server.cards.append((card["channel"], card["summary"]))
+            return web.Response()
+        if request.path == "/ingest":
+            server.pushed.append(body["title"])
+        return web.Response(status=server.replies[-1])
+    app = web.Application()
+    app.router.add_post("/{path:.*}", handle)
+    async with TestServer(app) as real:
+        server.url = lambda path: str(real.make_url(path))
+        with patch.object(OutageWatch, "DOWN_AFTER", 0.1), patch.object(OutageWatch, "STEADY", 0.05), \
+                patch.object(daemon.StatusPublisher, "HEARTBEAT", 0.01):
+            yield server
+
+
+def _save_outage(tmp_path, since=SINCE):
+    store = SQLiteStateStore(tmp_path / "state.db")
+    store.upsert_snapshot("daemon_state", json.dumps({"push_down_since": since}))
+    store.commit()
+    store.close()
+
+
+async def test_teams_hears_of_a_push_site_outage_and_its_end_across_a_restart(tmp_path):
+    async with outage_site(503) as site:
+        config = app_config(tmp_path, beam_teams_url=site.url("/teams"), push_url=site.url("/ingest"),
+                            push_secret=b"s" * 32, status_interval=0.01)
+        async with running_daemon(config, LIVE_ARGS):
+            await wait_until(lambda: site.cards)
+            # Saved at once, not at the next sample or on stopping, so a crash doesn't lose it.
+            await wait_until(lambda: _saved_snapshot(tmp_path / "state.db").get("push_down_since"))
+        async with running_daemon(config, LIVE_ARGS):
+            await asyncio.sleep(0.3)  # still down, for longer than DOWN_AFTER
+            assert len(site.cards) == 1
+            site.replies.append(204)
+            await wait_until(lambda: len(site.cards) == 2)
+            await wait_until(lambda: not _saved_snapshot(tmp_path / "state.db")["push_down_since"])
+    (channel, down), (_, back) = site.cards
+    assert channel == "Beam Updates"
+    assert down.startswith("⚠️ Push site down | Phones aren't getting notifications: the push site is failing (HTTP 503).")
+    assert back.startswith("✅ Push site back")
+    assert not site.pushed  # neither goes to the push site
+
+
+@pytest.mark.parametrize("dummy, teams, push, kept", [
+    (False, True, False, False),  # [PUSH] removed: the outage is over, unannounced
+    (False, False, True, False),  # no beam webhook to tell
+    (True, True, True, True),  # a dry run changes nothing
+])
+async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(tmp_path, dummy, teams, push, kept):
+    _save_outage(tmp_path)
+    async with outage_site(204) as site:
+        config = app_config(tmp_path, beam_teams_url=site.url("/teams") if teams else "",
+                            push_url=site.url("/ingest") if push else "", push_secret=b"s" * 32, status_interval=0.01)
+        async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
+            await asyncio.sleep(0.2)
+    assert not site.cards
+    assert _saved_snapshot(tmp_path / "state.db")["push_down_since"] == (SINCE if kept else None)
+
+
+async def test_an_outage_is_announced_even_if_it_cant_be_saved(tmp_path, caplog):
+    async with outage_site(503) as site:
+        config = app_config(tmp_path, beam_teams_url=site.url("/teams"), push_url=site.url("/ingest"),
+                            push_secret=b"s" * 32, status_interval=0.01)
+        with patch.object(SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
+            async with running_daemon(config, LIVE_ARGS) as (task, _stop):
+                await wait_until(lambda: site.cards)
+                await wait_until(lambda: "Failed to save the push site's state" in caplog.text)
+                assert not task.done()
 
 
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ This is a Python application that monitors the status of the ISIS beam, experime
 - **Dummy Notifier**: Includes a logging-based dummy notifier for testing and development without sending actual webhooks.
 - **Concurrent Execution**: Uses `asyncio` to run beam and news monitors concurrently for real-time responsiveness.
 - **Status**: With `[PUSH] url` set, the push site's Status page shows each beam with its last 24h, each instrument's run and progress towards its notify threshold (µA·h), the MCR news and the daemon's health. `isis-monitor status` prints the same on the host.
+- **Outage Card**: If the push site stops taking the status for 5 minutes, a Teams card on the beam channel says that phones aren't getting notifications, and another says when they are again (see [Signed webhook](#signed-webhook-push)).
 - **Config Editor**: `isis-monitor config` edits the instruments and notification settings of the running daemon, which validates, saves and restarts itself to apply them.
 
 ## Requirements
@@ -212,6 +213,15 @@ longer `Retry-After` in the answer (up to 60s) is waited for. A retry keeps the 
 `id` and is signed afresh. Later notifications queue behind it (100 at most), and one
 that has waited over 10 minutes is dropped with a warning in the log, rather than
 reaching phones as if new.
+
+If the site has taken no status for 5 minutes, a "Push site down" card on the beam channel's
+Teams webhook says why (it can't be reached, isn't answering, is failing or refuses the
+monitor) and since when. The 5 minutes count from the first failure. A success or two in
+between doesn't restart them, but the card waits until a minute after the last. "Push site
+back" follows once the site has taken every status for a minute. With a long
+`status_interval`, either comes with the first status sent after that. Restarting the daemon
+neither repeats the card nor loses the all-clear, but starts the 5 minutes of an outage not
+yet announced again. Without `beam_teams_url` there are no cards, only the log's warnings.
 
 ## Status page
 

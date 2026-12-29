@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -68,6 +69,8 @@ class DaemonState:
         self.run_completions: Deque[Tuple[datetime, str, str, float]] = deque(maxlen=2000)
         # The last good CS:INSTLIST, so a restart starts with the right PV prefixes
         self.instlist: instlist.Instruments = {}
+        # Since when the push site has been down, if Teams has been told (see status.OutageWatch)
+        self.push_down_since: Optional[datetime] = None
         self.health: Dict[str, str] = {
             "daemon": "starting",
             "beam": "unknown",
@@ -149,6 +152,7 @@ class DaemonState:
                 for ts, name, number, uah in self.run_completions if ts >= cutoff
             ],
             "instlist": instlist.to_snapshot(self.instlist),
+            "push_down_since": self.push_down_since.isoformat() if self.push_down_since else None,
         }
 
     def restore_from_snapshot_json(self, raw: Optional[str]) -> None:
@@ -176,6 +180,8 @@ class DaemonState:
         self.saved_instruments = {k: v for k, v in saved.items() if k in self.instrument_names}
         self._restore_run_completions(snap.get("run_completions"))
         self.instlist = instlist.from_snapshot(snap.get("instlist"))
+        with contextlib.suppress(TypeError, ValueError):  # missing (an older snapshot), None or malformed
+            self.push_down_since = datetime.fromisoformat(_aware_iso(snap.get("push_down_since")))
 
     def _restore_run_completions(self, saved: object) -> None:
         """Restore recent completions of instruments still in the config."""

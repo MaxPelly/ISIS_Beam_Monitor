@@ -368,6 +368,29 @@ def experiment_finished(
     )
 
 
+def push_site_down(reason: str, *, phones: str, since: datetime, time_now: datetime) -> Notification:
+    """Only for Teams: the push site can't pass on its own outage."""
+    return Notification(
+        title="Push site down",
+        text=f"{phones} getting notifications: {reason}. Teams still is.",
+        severity=Severity.WARNING,
+        emoji="⚠️",
+        facts=[("Since", fmt_time(since))],
+        timestamp=time_now,
+    )
+
+
+def push_site_back(*, since: datetime, until: datetime, time_now: datetime) -> Notification:
+    return Notification(
+        title="Push site back",
+        text="Phones are getting notifications again. They may have missed some.",
+        severity=Severity.GOOD,
+        emoji="✅",
+        facts=[("Down since", fmt_time(since)), ("Down for", fmt_duration(until - since))],
+        timestamp=time_now,
+    )
+
+
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 

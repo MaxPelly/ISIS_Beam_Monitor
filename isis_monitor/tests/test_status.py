@@ -113,7 +113,7 @@ import pytest  # noqa: E402
 from aiohttp import web  # noqa: E402
 from aiohttp.test_utils import TestServer  # noqa: E402
 
-from isis_monitor.status import StatusPublisher  # noqa: E402
+from isis_monitor.status import NO_ANSWER, UNREACHABLE, OutageWatch, StatusPublisher  # noqa: E402
 from isis_monitor.tests.helpers import wait_until  # noqa: E402
 
 SECRET = b"s" * 32
@@ -283,5 +283,106 @@ async def test_a_slow_site_isnt_reported_unreachable(caplog):
     caplog.set_level("DEBUG")
     publisher = StatusPublisher("http://x/ingest", SECRET, dict, 60, MagicMock())
     publisher.session.post.side_effect = TimeoutError
-    assert await publisher._send({"n": 1}) == 0
+    assert await publisher._send({"n": 1}) == NO_ANSWER
     assert "Failed to send the status" in caplog.text and "Can't reach" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# OutageWatch
+# ---------------------------------------------------------------------------
+
+def watch_of(state=None):
+    """An OutageWatch, and the list of cards it sends."""
+    cards = []
+
+    async def announce(notification):
+        cards.append(notification)
+    return OutageWatch(state or DaemonState(), announce), cards
+
+
+async def replay(watch, cards, replies):
+    """Give `watch` each (seconds, reply); the (seconds, title) of each card."""
+    sent = []
+    for at, code in replies:
+        await watch.result(code, T + at)
+        sent += [(at, card.title) for card in cards]
+        cards.clear()
+    return sent
+
+
+def every(step, start, end, code):
+    return [(at, code) for at in range(start, end, step)]
+
+
+DOWN, BACK = "Push site down", "Push site back"
+
+
+@pytest.mark.parametrize("replies, sent", [
+    pytest.param(every(5, 0, 300, 0) + every(30, 300, 420, 204), [], id="under 5 minutes"),
+    pytest.param(every(5, 0, 900, 0) + every(30, 900, 1200, 204), [(300, DOWN), (960, BACK)], id="one card each"),
+    pytest.param([(0, 204), (30, 0), *every(5, 35, 340, -1)], [(330, DOWN)], id="from the first failure, not the last success"),
+    pytest.param([(0, 503), (100, 0), (200, 401), (300, -1)], [(300, DOWN)], id="whatever the reasons"),
+    pytest.param(every(30, 0, 3600, 409), [], id="409 is up"),
+    pytest.param(every(30, 0, 3600, 200), [], id="so is another receiver's 200"),
+    pytest.param(every(5, 0, 200, 0) + [(200, 204)] + every(5, 205, 400, 0), [(300, DOWN)], id="a brief success doesn't restart the count"),
+    pytest.param(every(5, 0, 290, 0) + [(290, 204)] + every(5, 295, 400, 0), [(350, DOWN)], id="nor is it called down just after one"),
+    pytest.param(every(5, 0, 290, 0) + every(30, 290, 380, 204) + every(5, 380, 600, 0), [], id="a minute's does"),
+    pytest.param([(at, 0 if at % 60 < 30 else 204) for at in range(0, 3600, 5)], [], id="up half the time"),
+    pytest.param(every(5, 0, 300, 0) + [(at, 0 if at % 60 < 10 else 204) for at in range(300, 3600, 5)], [(300, DOWN)],
+                 id="up and down again within a minute: no more cards"),
+    # A status_interval of an hour: one failure is only that, and a success ends it.
+    pytest.param([(0, 204), (3600, 0), (7200, 204), (10800, 0), (14400, 204)], [], id="hourly, single failures"),
+    pytest.param([(0, 204), (3600, 0), (7200, 0), (10800, 204), (14400, 204)], [(7200, DOWN), (14400, BACK)], id="hourly, down"),
+])
+async def test_an_outage_is_announced_once_and_so_is_its_end(replies, sent):
+    assert await replay(*watch_of(), replies) == sent
+
+
+async def test_a_restart_neither_repeats_an_outage_nor_loses_the_all_clear():
+    state = DaemonState()
+    watch, cards = watch_of(state)
+    await replay(watch, cards, every(5, 0, 305, 0))
+    since = state.push_down_since
+    assert since
+
+    restored = DaemonState()
+    restored.restore_from_snapshot_json(json.dumps(state.snapshot()))
+    assert restored.push_down_since == since
+    watch, cards = watch_of(restored)
+    assert await replay(watch, cards, every(5, 0, 900, 0) + every(30, 900, 990, 204)) == [(960, BACK)]
+    assert restored.push_down_since is None
+    # The next outage is a new one.
+    assert await replay(watch, cards, every(5, 990, 1300, 0)) == [(1290, DOWN)]
+
+
+@pytest.mark.parametrize("code, phones, why", [
+    (UNREACHABLE, "Phones aren't", "can't be reached"),
+    (NO_ANSWER, "Phones aren't", "isn't answering"),
+    (503, "Phones aren't", "is failing (HTTP 503)"),
+    (401, "Phones aren't", "refuses the monitor's signature (HTTP 401)"),
+    (404, "Phones may not be", "doesn't have the address the monitor sends to (HTTP 404)"),
+    (400, "Phones may not be", "refuses the monitor's status (HTTP 400)"),  # it may still take notifications
+])
+async def test_the_outage_card_says_why(code, phones, why):
+    watch, cards = watch_of()
+    for at in (0, 300):
+        await watch.result(code, T + at)
+    (card,) = cards
+    assert card.text.startswith(f"{phones} getting notifications: the push site {why}")
+    assert card.text.endswith(". Teams still is.")
+    assert [name for name, _ in card.facts] == ["Since"]
+
+
+async def test_the_publisher_tells_the_watch_how_each_send_went():
+    watch = MagicMock(result=AsyncMock())
+    publisher = StatusPublisher("http://127.0.0.1:9/ingest", SECRET, lambda: {"n": 1}, 5, MagicMock(), watch=watch)
+    async with aiohttp.ClientSession() as session:
+        publisher.session = session
+        await publisher.publish(T)
+        with patch.object(session, "post", side_effect=aiohttp.ServerDisconnectedError):
+            await publisher.publish(T + 5)
+        async with receiver() as server:
+            publisher.url = str(server.make_url("/ingest/status"))
+            await publisher.publish(T + 10)
+            await publisher.publish(T + 15)  # unchanged, so not sent
+    assert [c.args for c in watch.result.await_args_list] == [(UNREACHABLE, T), (NO_ANSWER, T + 5), (204, T + 10)]
