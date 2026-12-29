@@ -53,18 +53,19 @@ def fail(message: str):
 
 
 async def request_or_exit(config, payload: dict) -> dict:
-    """The daemon's reply to `payload`; exits with 1 (and says why) if there's none."""
+    """The daemon's reply to `payload`; exits with 1 (and says why) if it's an error or there's none."""
     try:
-        return await ipc_request(Path(config.daemon_socket_path), payload)
+        reply = await ipc_request(Path(config.daemon_socket_path), payload)
     except (OSError, ValueError) as exc:  # including TimeoutError
         fail(f"No answer from the daemon at {config.daemon_socket_path}: {exc}")
+    if not reply.get("ok"):
+        fail(f"Daemon returned an error: {reply.get('error')}")
+    return reply
 
 
 async def run_stop(config) -> None:
     """Ask a running daemon to shut down cleanly."""
     response = await request_or_exit(config, {"method": "command", "name": "shutdown"})
-    if not response.get("ok"):
-        fail(f"Daemon returned an error: {response.get('error')}")
     result = response.get("result", {})
     if result.get("shutdown") == "ok":
         print("Shutdown signal sent — daemon is stopping cleanly.")
@@ -83,8 +84,6 @@ def terminal_columns() -> int:
 async def run_status(config, as_json: bool = False) -> None:
     """Print the daemon's status: as the status page shows it, or its JSON."""
     response = await request_or_exit(config, {"method": "get_status"})
-    if not response.get("ok"):
-        fail(f"Daemon returned an error: {response.get('error')}")
     print(json.dumps(response["status"], indent=2, ensure_ascii=False) if as_json
           else render_status(response["status"], terminal_columns()))
 
@@ -92,9 +91,7 @@ async def run_status(config, as_json: bool = False) -> None:
 async def run_reconnect(config) -> None:
     """Make the daemon reconnect to PVWS and re-read the MCR news."""
     response = await request_or_exit(config, {"method": "command", "name": "force_reconnect_all"})
-    result = response.get("result", {})
-    if not response.get("ok") or set(result) != {"beam", "mcr"}:
-        fail(f"Daemon returned an error: {response.get('error') or result}")
+    result = response["result"]
     for name, label in (("beam", "PVWS"), ("mcr", "MCR news")):
         print(f"{label}: {({True: 'reconnecting', False: 'already reconnecting', None: 'not configured'})[result[name]]}")
 

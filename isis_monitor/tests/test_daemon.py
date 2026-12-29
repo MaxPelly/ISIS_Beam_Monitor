@@ -20,13 +20,15 @@ from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instrument import InstrumentTracker
 from isis_monitor.ipc import ipc_request
 from isis_monitor.notifiers import DummyNotifier, TeamsNotifier, WebhookNotifier
+from isis_monitor.publisher import OutageWatch
 from isis_monitor.runs import RunInfo
-from isis_monitor.status import OutageWatch
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.tests.helpers import (
+    SECRET,
     FakePVWS,
     app_config,
     fake_channel,
+    receiver,
     run_cli,
     wait_until,
     write_ini,
@@ -137,7 +139,7 @@ def test_build_channels_only_configured_webhooks_or_dummy_everywhere(tmp_path):
 def test_build_channels_shares_one_push_webhook_and_session(tmp_path):
     session = MagicMock()
     channels = daemon.build_channels(
-        app_config(tmp_path, beam_teams_url="http://beam", push_url="http://push", push_secret=b"s" * 32, push_timeout=1),
+        app_config(tmp_path, beam_teams_url="http://beam", push_url="http://push", push_secret=SECRET, push_timeout=1),
         dummy=False, session=session,
     )
     (push,) = {ch.notifiers[-1] for ch in channels}  # one notifier, so one queue: the feed keeps its order
@@ -217,7 +219,7 @@ async def test_state_persistence_loop_samples_trims_and_persists(tmp_path):
         state.append_beam_sample("TS2", 1.0, "low", ts=ts)
     store = SQLiteStateStore(tmp_path / "state.db")
     store.write_samples([(stale, "TS2", 1.0, "low"), (yesterday, "TS2", 1.0, "low")])
-    store.commit()
+    store.conn.commit()
     stop = asyncio.Event()
 
     task = asyncio.create_task(daemon.state_persistence_loop(config, state, store, stop))
@@ -225,6 +227,7 @@ async def test_state_persistence_loop_samples_trims_and_persists(tmp_path):
     stop.set()
     await asyncio.wait_for(task, 1)
 
+    assert not store.conn.in_transaction  # the samples are committed with the snapshot
     rows = store.load_recent_samples(stale - timedelta(days=1))
     assert [r["target"] for r in rows if r["timestamp"] <= yesterday.isoformat()] == ["TS2"]  # kept 2 days
     assert {r["target"] for r in rows if r["timestamp"] > yesterday.isoformat()} == {"TS1"}  # TS2, Muons: no reading
@@ -269,7 +272,7 @@ async def test_state_persistence_loop_survives_database_errors(tmp_path, caplog)
     stop = asyncio.Event()
 
     task = asyncio.create_task(daemon.state_persistence_loop(config, DaemonState(), store, stop))
-    await wait_until(lambda: store.commit.call_count >= 1)
+    await wait_until(lambda: store.save_snapshot.call_count >= 1)
     stop.set()
     await asyncio.wait_for(task, 1)
     assert "Failed to persist daemon state" in caplog.text
@@ -346,7 +349,7 @@ async def test_run_daemon_serves_ipc_and_shuts_down_cleanly_with_a_client_attach
 async def test_run_daemon_teardown_closes_each_notifier_once_then_the_session_whatever_fails(tmp_path, caplog):
     """A failing state save, IPC server stop or notifier close still leaves the rest closed."""
     config = app_config(tmp_path, beam_teams_url="http://127.0.0.1:9/beam", push_url="http://127.0.0.1:9/ingest",
-                        push_secret=b"s" * 32)
+                        push_secret=SECRET)
     order = []
 
     def close(notifier, _timeout):
@@ -357,7 +360,7 @@ async def test_run_daemon_teardown_closes_each_notifier_once_then_the_session_wh
     with patch.object(daemon.Notifier, "close", autospec=True, side_effect=close), \
             patch.object(daemon.aiohttp.ClientSession, "close", autospec=True,
                          side_effect=lambda s: order.append("session")), \
-            patch.object(daemon.SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")), \
+            patch.object(daemon.SQLiteStateStore, "save_snapshot", side_effect=sqlite3.OperationalError("disk I/O")), \
             patch.object(daemon.IPCServer, "stop", side_effect=OSError("gone")) as stop_ipc:
         async with running_daemon(config, LIVE_ARGS):
             pass
@@ -376,8 +379,7 @@ async def test_run_daemon_restores_history_and_state_on_restart(tmp_path):
     saved = _saved_instrument(pearl, rb="A", number="00030", title="Run 30", begun_title="Run 30", started_at=ts,
                               last_counts=12.5, end_notified=True)
     store.write_samples([(ts, "TS2", 7.0, "low")])
-    store.upsert_snapshot("daemon_state", json.dumps({"mcr_news": "old news", "instruments": {"PEARL": saved}}))
-    store.commit()
+    store.save_snapshot("daemon_state", json.dumps({"mcr_news": "old news", "instruments": {"PEARL": saved}}))
     store.close()
 
     config = app_config(tmp_path, instruments=[pearl])
@@ -435,7 +437,6 @@ async def test_run_daemon_tears_down_when_a_loop_crashes_or_ipc_fails_to_start(t
 
 
 async def test_run_daemon_publishes_the_status_with_a_push_url(tmp_path):
-    from isis_monitor.tests.test_status import SECRET, receiver
     async with receiver() as site:
         config = app_config(tmp_path, push_url=str(site.make_url("/ingest")), push_secret=SECRET,
                             instruments=[InstrumentConfig("PEARL", 130.0, "TS1")])
@@ -445,7 +446,6 @@ async def test_run_daemon_publishes_the_status_with_a_push_url(tmp_path):
 
 
 async def test_a_unix_push_url_posts_over_that_socket(tmp_path):
-    from isis_monitor.tests.test_status import SECRET
     received = []
 
     async def ingest(request):
@@ -474,7 +474,7 @@ async def test_a_unix_push_url_posts_over_that_socket(tmp_path):
 
 @pytest.mark.parametrize("dummy, push_url", [(True, "http://127.0.0.1:9/ingest"), (False, "")])
 async def test_run_daemon_publishes_no_status_when_dummy_or_without_a_push_url(tmp_path, dummy, push_url):
-    config = app_config(tmp_path, push_url=push_url, push_secret=b"s" * 32)
+    config = app_config(tmp_path, push_url=push_url, push_secret=SECRET)
     with patch("isis_monitor.daemon.StatusPublisher") as publisher:
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
             pass
@@ -515,15 +515,14 @@ async def outage_site(status):
 
 def _save_outage(tmp_path, since=SINCE):
     store = SQLiteStateStore(tmp_path / "state.db")
-    store.upsert_snapshot("daemon_state", json.dumps({"push_down_since": since}))
-    store.commit()
+    store.save_snapshot("daemon_state", json.dumps({"push_down_since": since}))
     store.close()
 
 
 async def test_teams_hears_of_a_push_site_outage_and_its_end_across_a_restart(tmp_path):
     async with outage_site(503) as site:
         config = app_config(tmp_path, beam_teams_url=site.url("/beam"), news_teams_url=site.url("/news"),
-                            push_url=site.url("/ingest"), push_secret=b"s" * 32, status_interval=0.01)
+                            push_url=site.url("/ingest"), push_secret=SECRET, status_interval=0.01)
         async with running_daemon(config, LIVE_ARGS):
             await wait_until(lambda: site.cards)
             # Saved at once, not at the next sample or on stopping, so a crash doesn't lose it.
@@ -550,7 +549,7 @@ async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(t
     _save_outage(tmp_path)
     async with outage_site(503) as site:
         config = app_config(tmp_path, beam_teams_url=site.url("/beam"), news_teams_url=site.url("/news") if news else "",
-                            push_url=site.url("/ingest") if push else "", push_secret=b"s" * 32, status_interval=0.01)
+                            push_url=site.url("/ingest") if push else "", push_secret=SECRET, status_interval=0.01)
         async with running_daemon(config, argparse.Namespace(dummy=dummy, notify_current=False)):
             await asyncio.sleep(0.2)
     assert not site.cards
@@ -560,8 +559,8 @@ async def test_an_outage_with_nothing_to_watch_or_nobody_to_tell_sends_nothing(t
 async def test_an_outage_is_announced_even_if_it_cant_be_saved(tmp_path, caplog):
     async with outage_site(503) as site:
         config = app_config(tmp_path, news_teams_url=site.url("/news"), push_url=site.url("/ingest"),
-                            push_secret=b"s" * 32, status_interval=0.01)
-        with patch.object(SQLiteStateStore, "upsert_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
+                            push_secret=SECRET, status_interval=0.01)
+        with patch.object(SQLiteStateStore, "save_snapshot", side_effect=sqlite3.OperationalError("disk I/O")):
             async with running_daemon(config, LIVE_ARGS) as (task, _stop):
                 await wait_until(lambda: site.cards)
                 await wait_until(lambda: "Failed to save the push site's state" in caplog.text)
@@ -753,7 +752,7 @@ def not_a_database(db):
 def malformed(db):
     store = SQLiteStateStore(db)
     store.write_samples([(datetime.now(timezone.utc), "TS1", 1.0, "high")] * 2000)
-    store.commit()
+    store.conn.commit()
     store.close()
     data = db.read_bytes()
     db.write_bytes(data[:4096] + b"\xff" * (len(data) - 4096))  # a good header, its pages garbled

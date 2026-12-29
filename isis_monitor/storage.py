@@ -82,7 +82,8 @@ class SQLiteStateStore:
         )
         return list(cur.fetchall())
 
-    def upsert_snapshot(self, key: str, value: str) -> None:
+    def save_snapshot(self, key: str, value: str) -> None:
+        """Save `value` under `key`, and commit, with it, any samples written or pruned."""
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute(
             """
@@ -92,11 +93,9 @@ class SQLiteStateStore:
             """,
             (key, value, now),
         )
+        self.conn.commit()
 
     def load_snapshot(self, key: str) -> Optional[str]:
         cur = self.conn.execute("SELECT value FROM snapshot WHERE key = ?", (key,))
         row = cur.fetchone()
         return row[0] if row else None
-
-    def commit(self) -> None:
-        self.conn.commit()

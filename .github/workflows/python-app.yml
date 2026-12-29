@@ -1,7 +1,7 @@
 # Lints and tests every push and pull request to the main branch, on each
 # supported Python: with the newest dependencies pyproject.toml allows (build)
 # and with the locked ones the README installs (locked). deploy-files checks the
-# service's wrapper and unit.
+# service's unit (test_deploy.py runs its wrapper).
 
 name: Python application
 
@@ -105,8 +105,6 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
-    - name: Check the wrapper
-      run: sh -n deploy/isis-monitor
     - name: Check the systemd unit
       run: |
         # Something executable where the unit expects the daemon

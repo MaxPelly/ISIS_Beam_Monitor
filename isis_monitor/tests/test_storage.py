@@ -13,14 +13,14 @@ def test_storage_write_load_and_prune(tmp_path):
     old = now - timedelta(days=8)
 
     store.write_samples([(old, "TS1", 1.0, "low"), (now, "TS1", 2.0, "medium")])
-    store.commit()
+    store.conn.commit()
 
     rows = store.load_recent_samples(now - timedelta(days=7))
     assert len(rows) == 1
     assert rows[0]["current"] == 2.0
 
     deleted = store.prune_older_than(now - timedelta(days=7))
-    store.commit()
+    store.conn.commit()
     assert deleted == 1
 
     rows2 = store.load_recent_samples(now - timedelta(days=30))
@@ -36,9 +36,8 @@ def test_storage_snapshot_upsert_and_reopen(tmp_path):
     assert timeout_ms > 0
     assert store.load_snapshot("daemon_state") is None
 
-    store.upsert_snapshot("daemon_state", '{"v":1}')
-    store.upsert_snapshot("daemon_state", '{"v":2}')
-    store.commit()
+    store.save_snapshot("daemon_state", '{"v":1}')
+    store.save_snapshot("daemon_state", '{"v":2}')
     store.close()
 
     reopened = SQLiteStateStore(db)
@@ -60,8 +59,7 @@ async def test_run_serialises_database_work_on_one_thread(tmp_path):
         overlapped |= active > 1
         threads.add(threading.get_ident())
         store.write_samples([(datetime.now(timezone.utc), "TS1", float(i), "high")])
-        store.upsert_snapshot("k", str(i))
-        store.commit()
+        store.save_snapshot("k", str(i))
         active -= 1
 
     await asyncio.gather(*(store.run(work, i) for i in range(10)))

@@ -368,8 +368,31 @@ def experiment_finished(
     )
 
 
-def push_site_down(reason: str, *, phones: str, since: datetime, time_now: datetime) -> Notification:
-    """Only for Teams: the push site can't pass on its own outage."""
+UNREACHABLE, NO_ANSWER = 0, -1  # in place of an HTTP status: no connection, or no reply over one
+
+
+def _down_reason(code: int) -> Tuple[str, str]:
+    """How the site is failing, in plain words, and whether phones are getting
+    notifications: they are signed and sent as the status is, but a site that
+    refuses only the status may take them."""
+    arent, may_not = "Phones aren't", "Phones may not be"
+    if code == UNREACHABLE:
+        return "the push site can't be reached", arent
+    if code == NO_ANSWER:
+        return "the push site isn't answering", arent
+    if code >= 500:
+        return f"the push site is failing (HTTP {code})", arent
+    if code == 401:
+        return "the push site refuses the monitor's signature (HTTP 401), e.g. for a wrong secret or clock", arent
+    if code == 404:
+        return "the push site doesn't have the address the monitor sends to (HTTP 404)", may_not
+    return f"the push site refuses the monitor's status (HTTP {code})", may_not
+
+
+def push_site_down(code: int, *, since: datetime, time_now: datetime) -> Notification:
+    """Only for Teams: the push site can't pass on its own outage. `code` is how
+    it last answered the status."""
+    reason, phones = _down_reason(code)
     return Notification(
         title="Push site down",
         text=f"{phones} getting notifications: {reason}. Teams still is.",

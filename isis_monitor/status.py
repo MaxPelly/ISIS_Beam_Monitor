@@ -1,35 +1,22 @@
-"""The status the daemon publishes to the push site's status page.
+"""The daemon's status: built for the push site's Status page (publisher.py
+sends it), and as text for `isis-monitor status`.
 
 build() is a pure function of the daemon's state; see the push site's
 status.py for the payload's layout (version 1). Beams and instruments with
 no live reading are sent as unknown, never as zero, so a feed outage doesn't
 look like the beam going off.
 """
-import asyncio
-import logging
 import math
 import re
-import time
 import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, Iterable, List, Optional, Tuple
-
-import aiohttp
+from typing import Dict, Iterable, List, Optional
 
 from isis_monitor import __version__
 from isis_monitor.config import BEAM_NAMES
 from isis_monitor.daemon_state import HISTORY_WINDOW, MCR_NEWS_PLACEHOLDER, DaemonState
-from isis_monitor.messages import (
-    Notification,
-    get_timezone,
-    push_site_back,
-    push_site_down,
-    sparkline_chars,
-)
-from isis_monitor.notifiers import signed_json
-
-logger = logging.getLogger(__name__)
+from isis_monitor.messages import get_timezone, sparkline_chars
 
 HISTORY = HISTORY_WINDOW  # all the daemon keeps
 HISTORY_POINTS = 144  # 10-minute bins
@@ -118,176 +105,6 @@ def build(state: DaemonState, since: Dict[str, Optional[datetime]], interval_s: 
         "instruments": [_instrument(name, view) for name, view in state.instruments().items()][:MAX_INSTRUMENTS],
         "mcr": {"news": _text(news, MAX_NEWS), "seen_at": _iso(state.mcr_news_at)},
     }
-
-
-UNREACHABLE, NO_ANSWER = 0, -1  # in place of an HTTP status: no connection, or no reply over one
-
-
-def _down_reason(code: int) -> Tuple[str, str]:
-    """How the site is failing, in plain words, and whether phones are getting
-    notifications: they are signed and sent as the status is, but a site that
-    refuses only the status may take them."""
-    arent, may_not = "Phones aren't", "Phones may not be"
-    if code == UNREACHABLE:
-        return "the push site can't be reached", arent
-    if code == NO_ANSWER:
-        return "the push site isn't answering", arent
-    if code >= 500:
-        return f"the push site is failing (HTTP {code})", arent
-    if code == 401:
-        return "the push site refuses the monitor's signature (HTTP 401), e.g. for a wrong secret or clock", arent
-    if code == 404:
-        return "the push site doesn't have the address the monitor sends to (HTTP 404)", may_not
-    return f"the push site refuses the monitor's status (HTTP {code})", may_not
-
-
-class OutageWatch:
-    """Announces that the push site is down, and that it's back.
-
-    It's down after DOWN_AFTER seconds since the first status it didn't take,
-    with none taken in the last STEADY seconds, and back once it has taken
-    them for STEADY seconds without a failure. Fewer change nothing, so a site
-    that comes and goes neither restarts the count nor sends a string of
-    cards, and one that still takes most of them isn't called down. Both are
-    judged as a status is sent, so later with a long status_interval.
-
-    What was announced is in `state`, so a restart of the daemon neither
-    repeats it nor loses the all-clear; an outage not yet announced is counted
-    afresh. `announce` sends the notification and saves the state.
-    """
-    DOWN_AFTER = 300.0
-    STEADY = 60.0
-
-    def __init__(self, state: DaemonState, announce: Callable[[Notification], Awaitable[None]]):
-        self._state, self._announce = state, announce
-        # The first failure, and the first status taken since the last one, each by time.monotonic() and the clock
-        self._failing: Optional[Tuple[float, datetime]] = None
-        self._taking: Optional[Tuple[float, datetime]] = None
-        self._taken_at = -math.inf
-
-    async def result(self, code: int, now: float) -> None:
-        """Note the site's reply to a status sent at `now` (time.monotonic())."""
-        time_now = datetime.now(timezone.utc)
-        steady = self._taking is not None and now - self._taking[0] >= self.STEADY
-        since = self._state.push_down_since
-        if 200 <= code < 300 or code == 409:  # 409: up, but its last status is newer
-            self._taking, self._taken_at = self._taking or (now, time_now), now
-            if steady and since:
-                self._state.push_down_since = None
-                await self._announce(push_site_back(since=since, until=self._taking[1], time_now=time_now))
-            return
-        if self._failing is None or steady:
-            self._failing = now, time_now
-        self._taking = None
-        if not since and now - self._failing[0] >= self.DOWN_AFTER and now - self._taken_at >= self.STEADY:
-            self._state.push_down_since = self._failing[1]
-            reason, phones = _down_reason(code)
-            await self._announce(push_site_down(reason, phones=phones, since=self._failing[1], time_now=time_now))
-
-
-class StatusPublisher:
-    """POSTs the status to the push site (`url` + "/status", e.g.
-    .../ingest/status): every `interval` seconds if it has changed, and at
-    least every HEARTBEAT, so the site can tell the monitor is up. Nothing
-    queues: each send is the latest status, and one the site didn't take is
-    sent again next time."""
-    HEARTBEAT = 30.0
-    UNHEARD = 3  # of the status's interval_s without the site taking one: as long as the site shows it offline
-
-    def __init__(self, url: str, secret: bytes, build: Callable[[], dict], interval: float,
-                 session: aiohttp.ClientSession, timeout: float = 2.0, where: str = "",
-                 watch: Optional[OutageWatch] = None):
-        """`where` names the site in the log, if not `url` (e.g. a Unix socket's path);
-        `watch` is told how each send went."""
-        self.url = url.rstrip("/") + "/status"
-        self.where = where or self.url
-        self.secret, self.build, self.interval = secret, build, interval
-        self.session, self.timeout, self.watch = session, timeout, watch
-        self._refused: Optional[int] = None  # the HTTP status the site last refused one with, 0 if unreachable
-        self._sent: Optional[dict] = None  # the last status the site took, but for generated_at
-        self._sent_at = -math.inf  # when, by time.monotonic()
-        # When the site last took one (204), or publishing began or a refusal ended; None until then
-        self._taken_at: Optional[float] = None
-        self._unheard = False  # whether it's been warned that the site isn't taking them
-
-    async def run(self) -> None:
-        while True:
-            await self.publish(time.monotonic())
-            await asyncio.sleep(self.interval)
-
-    async def publish(self, now: float) -> None:
-        """Send the status if it has changed, or the last was HEARTBEAT ago;
-        warn once if the site hasn't taken one for UNHEARD of its interval_s."""
-        try:
-            status = self.build()
-        except Exception:  # a bug: logged, and the next try builds it again
-            logger.exception("Failed to build the status")
-            return
-        content = {k: v for k, v in status.items() if k != "generated_at"}
-        if content == self._sent and now - self._sent_at < self.HEARTBEAT:
-            return
-        code = await self._send(status)
-        if code in (204, 409):  # 409: no newer than its last, so not worth re-sending
-            self._sent, self._sent_at = content, now
-        if code == 204:
-            if self._unheard:
-                logger.info("Push site takes the status again")
-            self._taken_at, self._unheard = now, False
-        elif self._taken_at is None:
-            self._taken_at = now
-        elif (not self._unheard and self._refused is None
-              and now - self._taken_at >= self.UNHEARD * status.get("interval_s", self.HEARTBEAT)):
-            # E.g. timing out, busy (5xx) or 409 after a clock step: a refusal is warned of in _took.
-            logger.warning(f"Push site at {self.where} hasn't taken the status for {now - self._taken_at:.0f}s; "
-                           "its Status page shows the monitor offline")
-            self._unheard = True
-        if self.watch:
-            try:
-                await self.watch.result(code, now)
-            except Exception:  # a bug: logged, and the status still goes out
-                logger.exception("Failed to watch for a push site outage")
-
-    def _took(self, status: int) -> None:
-        """Warns once when the site starts refusing the status (e.g. 400 for one it
-        can't read, 401 for a wrong secret, 404 for an older site) or can't be
-        reached (status 0, e.g. its socket missing or not this user's to use),
-        and when it takes it again; 409 (not newer than the last, e.g. after a
-        clock step) is routine, and a 5xx (e.g. 503 while an admin command holds
-        its database) passes."""
-        if status >= 500:
-            logger.debug(f"Push site didn't take the status: HTTP {status}")
-            return
-        refused = None if status in (204, 409) else status
-        if refused != self._refused:
-            self._unheard, self._taken_at = False, None  # this says why, and when it's over
-            if refused == 0:
-                logger.warning(f"Can't reach the push site at {self.where} to send the status; its Status page won't update")
-            elif refused:
-                logger.warning(f"Push site refuses the status: HTTP {status}; its Status page won't update")
-            else:
-                logger.info("Push site takes the status again")
-        self._refused = refused
-        if status == 409:
-            logger.debug("Push site didn't take the status: HTTP 409 (not newer than the last)")
-
-    async def _send(self, status: dict) -> int:
-        """The site's HTTP status, or UNREACHABLE or NO_ANSWER; any failure is
-        only logged, and never stops the publisher."""
-        try:
-            async with self.session.post(
-                self.url, timeout=aiohttp.ClientTimeout(total=self.timeout), allow_redirects=False,
-                **signed_json(status, self.secret),
-            ) as resp:
-                self._took(resp.status)
-                return resp.status
-        except (aiohttp.ClientError, TimeoutError) as exc:
-            logger.debug(f"Failed to send the status: {exc!r}")
-            if isinstance(exc, aiohttp.ClientConnectorError):  # not a slow or dropped send, which may pass
-                self._took(UNREACHABLE)
-                return UNREACHABLE
-        except Exception:  # a bug: logged, and the next send tries again
-            logger.exception("Failed to send the status")
-        return NO_ANSWER
 
 
 SPARK_BINS = 3  # 10-minute bins per sparkline character: 48 characters for 24h

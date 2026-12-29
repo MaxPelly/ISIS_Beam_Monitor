@@ -3,13 +3,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-import math
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from isis_monitor import instlist
 from isis_monitor.config import BEAM_NAMES
+from isis_monitor.runs import saved_number, saved_time
 
 logger = logging.getLogger(__name__)
 
@@ -21,26 +21,6 @@ HISTORY_WINDOW = timedelta(hours=24)
 # How far back run completions are kept in the snapshot: the daily summary
 # covers runs over the last 24h, so older ones don't survive a restart.
 RUN_COMPLETIONS_WINDOW = timedelta(hours=24)
-
-
-def _aware_iso(text: str) -> str:
-    """Normalise a saved timestamp, treating one without a zone as UTC (the
-    daemon always writes UTC); comparing naive and aware times would raise."""
-    ts = datetime.fromisoformat(text)
-    return (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).isoformat()
-
-
-def _finite_floats(value: object) -> List[float]:
-    """A saved list of numbers; raises ValueError if it's anything else."""
-    if not isinstance(value, list):
-        raise ValueError(f"expected a list, got {value!r}")
-    try:
-        numbers = [float(v) for v in value]
-    except OverflowError:  # e.g. 10**400 from a corrupt snapshot
-        raise ValueError("a number too large") from None
-    if not all(math.isfinite(v) for v in numbers):
-        raise ValueError("non-finite number")
-    return numbers
 
 
 class DaemonState:
@@ -69,7 +49,7 @@ class DaemonState:
         self.run_completions: Deque[Tuple[datetime, str, str, float]] = deque(maxlen=2000)
         # The last good CS:INSTLIST, so a restart starts with the right PV prefixes
         self.instlist: instlist.Instruments = {}
-        # Since when the push site has been down, if Teams has been told (see status.OutageWatch)
+        # Since when the push site has been down, if Teams has been told (see publisher.OutageWatch)
         self.push_down_since: Optional[datetime] = None
         self.health: Dict[str, str] = {
             "daemon": "starting",
@@ -168,7 +148,7 @@ class DaemonState:
         beam_states = snap.get("beam_states")
         for beam in BEAM_NAMES:
             try:
-                (current,) = _finite_floats([beam_states[beam]["current"]])
+                current = saved_number(beam_states[beam]["current"])
             except (TypeError, KeyError, ValueError):  # missing or malformed: keep the default
                 continue
             # The power is left "unknown" until the beam feed connects: the
@@ -181,7 +161,7 @@ class DaemonState:
         self._restore_run_completions(snap.get("run_completions"))
         self.instlist = instlist.from_snapshot(snap.get("instlist"))
         with contextlib.suppress(TypeError, ValueError):  # missing (an older snapshot), None or malformed
-            self.push_down_since = datetime.fromisoformat(_aware_iso(snap.get("push_down_since")))
+            self.push_down_since = saved_time(snap.get("push_down_since"))
 
     def _restore_run_completions(self, saved: object) -> None:
         """Restore recent completions of instruments still in the config."""
@@ -192,8 +172,8 @@ class DaemonState:
         for entry in saved:
             try:
                 text, name, number, uah = entry
-                ts = datetime.fromisoformat(_aware_iso(text))
-                (uah,) = _finite_floats([uah])
+                ts = saved_time(text)
+                uah = saved_number(uah)
                 if not isinstance(number, str):
                     raise TypeError("run number isn't text")
                 wanted = name in self.instrument_names and ts >= cutoff

@@ -28,6 +28,7 @@ BEAM_SECTION_PREFIX = "BEAM:"
 # sends the instrument's own name.
 CHANNEL_MODES = ("experiment", "instrument")
 
+UNIX_URL = "unix:"  # what [PUSH] url starts with if it's a Unix socket's path
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 INSTRUMENT_SECTION_PREFIX = "INSTRUMENT:"
 INSTRUMENT_KEYS = ("notify_counts", "beam_target", "channel")  # besides the name, from the section
@@ -392,11 +393,11 @@ def _validate(config: AppConfig, config_path: Path) -> None:
         if getattr(config, name) and not getattr(config, name).lower().startswith("https://"):
             raise ConfigError(f"[WEBHOOKS] {name} must start with https://")
     if config.push_url:
-        if config.push_url.startswith("unix:"):
-            if not config.push_url.startswith("unix:/"):
+        if config.push_url.startswith(UNIX_URL):
+            if not config.push_url.startswith(UNIX_URL + "/"):
                 raise ConfigError("[PUSH] url unix: must be followed by the socket's absolute path, "
                                   "e.g. unix:/run/isis-push-site/ingest.sock")
-            if len(os.fsencode(config.push_url.removeprefix("unix:"))) > MAX_SOCKET_PATH:
+            if len(os.fsencode(config.push_url.removeprefix(UNIX_URL))) > MAX_SOCKET_PATH:
                 raise ConfigError(f"[PUSH] url's socket path is longer than a Unix socket path can be "
                                   f"({MAX_SOCKET_PATH} bytes)")
         elif not config.push_url.startswith(("http://", "https://")):

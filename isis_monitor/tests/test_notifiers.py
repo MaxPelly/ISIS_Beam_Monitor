@@ -1,6 +1,4 @@
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -21,6 +19,7 @@ from isis_monitor.notifiers import (
     WebhookNotifier,
     _retry_after,
 )
+from isis_monitor.tests.helpers import SECRET, check_signature
 
 # ---------------------------------------------------------------------------
 # DummyNotifier
@@ -112,7 +111,7 @@ async def test_bad_status_logs_an_error_with_a_bounded_body_excerpt_without_esca
 # ---------------------------------------------------------------------------
 
 async def test_webhook_notifier_posts_signed_json():
-    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", b"secret")
+    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", SECRET)
     notifier._session = make_status_session(200)
     when = datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc)
 
@@ -124,8 +123,7 @@ async def test_webhook_notifier_posts_signed_json():
     args, kwargs = notifier._session.post.call_args
     assert args[0] == "http://127.0.0.1:8765/ingest"
     headers, body = kwargs["headers"], kwargs["data"]
-    expected = hmac.new(b"secret", headers["X-Timestamp"].encode() + b"." + body, hashlib.sha256).hexdigest()
-    assert headers["X-Signature"] == expected
+    check_signature(headers, body)
     assert headers["Content-Type"] == "application/json"
     payload = json.loads(body)
     assert payload["v"] == 1 and payload["id"]
@@ -139,7 +137,7 @@ async def test_webhook_notifier_posts_signed_json():
 
 
 async def test_webhook_notifier_retries_with_the_same_id(no_retry_delay, caplog):
-    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", b"secret")
+    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", SECRET)
     notifier._session = make_status_session(503, 200)
 
     await notifier.send(Notification(title="t", text="x"))
@@ -151,7 +149,7 @@ async def test_webhook_notifier_retries_with_the_same_id(no_retry_delay, caplog)
 
 
 async def test_webhook_notifier_retries_for_two_minutes_then_gives_up(no_retry_delay, caplog):
-    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", b"secret")
+    notifier = WebhookNotifier("http://127.0.0.1:8765/ingest", SECRET)
     notifier._session = make_status_session(*[503] * 7, headers={"Retry-After": "2"})  # as the site asks when busy
 
     await notifier.send(Notification(title="t", text="x"))
@@ -168,10 +166,9 @@ async def test_webhook_notifier_outlasts_a_push_site_restart(tmp_path, no_retry_
     path, now, requests = str(tmp_path / "ingest.sock"), 1_000_000, []
 
     async def ingest(request):
-        body, timestamp = await request.read(), request.headers["X-Timestamp"]
-        expected = hmac.new(b"secret", timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-        assert request.headers["X-Signature"] == expected
-        requests.append((int(timestamp), json.loads(body)["id"]))
+        body = await request.read()
+        check_signature(request.headers, body)
+        requests.append((int(request.headers["X-Timestamp"]), json.loads(body)["id"]))
         return web.Response(status=503 if len(requests) == 1 else 204)
 
     app = web.Application()
@@ -188,7 +185,7 @@ async def test_webhook_notifier_outlasts_a_push_site_restart(tmp_path, no_retry_
     no_retry_delay.side_effect = wait
     try:
         async with aiohttp.ClientSession(connector=aiohttp.UnixConnector(path)) as session:
-            notifier = WebhookNotifier("http://localhost/ingest", b"secret", session=session)
+            notifier = WebhookNotifier("http://localhost/ingest", SECRET, session=session)
             with patch("isis_monitor.notifiers.time", MagicMock(time=lambda: now)):
                 notifier.queue(Notification(title="t", text="x"))
                 assert await notifier.flush(5)
@@ -203,7 +200,7 @@ async def test_webhook_notifier_outlasts_a_push_site_restart(tmp_path, no_retry_
 async def test_webhook_notifier_drops_what_has_waited_too_long(caplog):
     """After a long outage, stale notifications are dropped and newer ones sent."""
     assert WebhookNotifier.MAX_WAIT == 600 and TeamsNotifier.MAX_WAIT is None
-    notifier, sent, release = WebhookNotifier("http://x/ingest", b"secret"), [], asyncio.Event()
+    notifier, sent, release = WebhookNotifier("http://x/ingest", SECRET), [], asyncio.Event()
 
     async def send(notification, route):
         sent.append(notification.title)
@@ -226,7 +223,7 @@ async def test_webhook_notifier_drops_what_has_waited_too_long(caplog):
 
 
 async def test_close_counts_the_notification_being_retried(caplog):
-    notifier = WebhookNotifier("http://x/ingest", b"secret")
+    notifier = WebhookNotifier("http://x/ingest", SECRET)
     notifier._session = make_status_session(503)
     for title in ("retrying", "queued"):
         notifier.queue(Notification(title=title, text="x"))

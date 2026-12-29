@@ -533,14 +533,14 @@ class RunTracker:
             if run is not None:
                 if not isinstance(run, dict):
                     raise TypeError("run isn't an object")
-                run = RunInfo(**{**run, "started_at": _time(run["started_at"]),
-                                 "ended_at": _time(run["ended_at"]) if run["ended_at"] else None})
+                run = RunInfo(**{**run, "started_at": saved_time(run["started_at"]),
+                                 "ended_at": saved_time(run["ended_at"]) if run["ended_at"] else None})
                 _check_run(run)
             values = (
                 _of(saved, "run_number", str), _of(saved, "last_completed", str), _of(saved, "rb", str),
-                _of(saved, "exp_gen", int), _time(saved["exp_since"]) if saved["exp_since"] else None,
+                _of(saved, "exp_gen", int), saved_time(saved["exp_since"]) if saved["exp_since"] else None,
                 _of(saved, "exp_partial", bool), _of(saved, "exp_runs", int), _of(saved, "exp_uah", float),
-                [_finite(v) for v in _of(saved, "run_totals", list)],
+                [saved_number(v) for v in _of(saved, "run_totals", list)],
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning(f"{self._log}: ignoring malformed saved run state ({exc})")
@@ -564,13 +564,14 @@ def _follows(previous: str, number: str) -> bool:
 def _of(saved: dict, key: str, kind: type):
     value = saved[key]
     if kind is float:
-        return _finite(value)  # an int counts too
+        return saved_number(value)  # an int counts too
     if not isinstance(value, kind) or (kind is not bool and isinstance(value, bool)):
         raise TypeError(f"{key} isn't a {kind.__name__}")
     return value
 
 
-def _finite(value: Any) -> float:
+def saved_number(value: Any) -> float:
+    """A finite number from a snapshot; raises ValueError for anything else."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{value!r} isn't a finite number")
     try:
@@ -582,7 +583,9 @@ def _finite(value: Any) -> float:
     return number
 
 
-def _time(text: Any) -> datetime:
+def saved_time(text: Any) -> datetime:
+    """A time from a snapshot, in UTC if it has no zone (comparing it with one that
+    has would raise); raises TypeError or ValueError for anything else."""
     if not isinstance(text, str):
         raise TypeError("a time isn't text")
     ts = datetime.fromisoformat(text)
@@ -594,7 +597,7 @@ def _check_run(run: RunInfo) -> None:
                        ("end_notified", bool), ("final_known", bool)):
         _of(asdict(run), name, kind)
     for name in ("target", "last_counts"):
-        setattr(run, name, _finite(getattr(run, name)))
+        setattr(run, name, saved_number(getattr(run, name)))
     if run.start_text is not None and not isinstance(run.start_text, str):
         raise TypeError("start_text isn't text")
 
