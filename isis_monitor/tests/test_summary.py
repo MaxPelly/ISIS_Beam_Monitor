@@ -226,7 +226,8 @@ async def test_daily_summary_tells_teams_nothing_of_diamond(store):
     channel = await run_summary(store, state, now=noon(), sample_interval=86400.0)
     assert [n.beam for n in sent(channel, teams=True)] == ["TS1", "TS2", "Muons"]
     (phones,) = sent(channel, teams=False)
-    assert phones.text.splitlines()[-1] == "Diamond: 100% up, 0 trips"
+    assert phones.text.splitlines() == [
+        "⚪ ISIS  🟢 Diamond", "TS1: no data", "TS2: no data", "Muons: no data", "Diamond: 100% up, 0 trips"]
 
 
 async def test_daily_summary_is_a_card_per_beam_in_teams_and_one_push(store):

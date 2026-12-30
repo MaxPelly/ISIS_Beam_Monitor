@@ -15,7 +15,12 @@ from isis_monitor.config import FEED_URL_SETTINGS, AppConfig, BeamTargetConfig
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instlist import INSTLIST_PV, Instruments, parse_instlist
 from isis_monitor.instrument import InstrumentTracker, PVHandler, on_field
-from isis_monitor.messages import beam_change, fmt_duration, startup_status
+from isis_monitor.messages import (
+    beam_change,
+    fmt_duration,
+    startup_status,
+    strip_controls,
+)
 from isis_monitor.notifiers import NotificationChannel
 
 logger = logging.getLogger(__name__)
@@ -221,10 +226,14 @@ class BeamMonitor:
 
     def _build_routes(self) -> None:
         # Each PV's update handler, in the order they're subscribed to:
-        # CS:INSTLIST (only ISIS has it), the beams, then each instrument's (see pv_handlers).
+        # CS:INSTLIST (only ISIS has it), the machine modes, the beams, then each instrument's (see pv_handlers).
         self.routes: Dict[str, PVHandler] = {}
         if self.feed == "beam":
             self.routes[INSTLIST_PV] = on_field("b64byt", self._handle_instlist)
+        self.routes.update({
+            bt.mode_pv: lambda update, _now, bt=bt: self._handle_mode(bt, update)
+            for bt in self.targets if bt.mode_pv
+        })
         self.routes.update({
             bt.pv: on_field("value", lambda value, now, bt=bt: self._handle_beam_current(bt, value, now))
             for bt in self.targets
@@ -331,6 +340,13 @@ class BeamMonitor:
         beam_state.power = new_state
         if self.sink:
             self.sink.update_beam_state(bt.name, beam_val, new_state)
+
+    async def _handle_mode(self, bt: BeamTargetConfig, update: Dict[str, Any]) -> None:
+        """Keep the machine's mode, which is only shown in the status. A
+        disconnected PV sends the value NaN without a text, which clears it."""
+        if self.sink and "value" in update:
+            text = update.get("text")
+            self.sink.beam_modes[bt.name] = strip_controls(text) if isinstance(text, str) else ""
 
     async def _handle_update(self, message: Dict[str, Any]):
         """Dispatch a WebSocket update message to its PV's handler."""

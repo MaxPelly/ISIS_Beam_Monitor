@@ -4,7 +4,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from isis_monitor.config import DEFAULT_BEAMS, BeamTargetConfig, InstrumentConfig
+from isis_monitor.config import (
+    DEFAULT_BEAMS,
+    DIAMOND_BEAM,
+    BeamTargetConfig,
+    InstrumentConfig,
+)
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instrument import InstrumentTracker
 from isis_monitor.runs import RunInfo
@@ -106,11 +111,13 @@ def test_every_string_fits_the_push_sites_limits():
     pearl = in_run(tracker("P" * 40), long + "\ud800", number=long, state=long)
     pearl.runs.rb, pearl.beam_target = long, long
     state = state_with(pearl)
+    state.beam_modes["TS1"] = long
     state.mcr_news = long
     status = build(state, {}, 60, NOW)
     (inst,) = status["instruments"]
     assert (len(inst["name"]), len(inst["beam"]), len(inst["run_number"]), len(inst["run_state"]),
             len(inst["rb"]), len(inst["title"]), len(status["mcr"]["news"])) == (32, 16, 32, 32, 32, 200, 1000)
+    assert [len(b["mode"] or "") for b in status["beams"]] == [16, 0, 0]
     json.dumps(status, ensure_ascii=False).encode()  # no lone surrogates
 
 
@@ -218,3 +225,24 @@ def test_a_beam_with_a_longer_name_and_another_unit():
         "Diamond    40.0 mA  medium  since 12:00"]
     assert "\nTS1      40.0 µA medium  since 12:00\n" in render_text(status, 40)
     assert "\nDiamond  40.0 mA medium  since 12:00\n" in render_text(status, 40)
+
+
+def test_render_text_shows_a_beams_mode_if_it_has_one():
+    status = beams_status((*DEFAULT_BEAMS, DIAMOND_BEAM))
+    assert [b["mode"] for b in status["beams"]] == [None] * 4
+    without = {columns: render_text(status, columns) for columns in (0, 40, 60)}
+    assert "mode" not in "".join(without.values())
+    for beam in status["beams"]:
+        del beam["mode"]  # as from an older daemon
+    assert {columns: render_text(status, columns) for columns in without} == without
+
+    diamond = status["beams"][3]
+    diamond["mode"] = "Mach. Dev."
+    for columns, line, shown in ((0, "Diamond    40.0 mA  medium  since 12:00", "  mode: Mach. Dev."),
+                                 (40, "Diamond  40.0 mA medium  since 12:00", "\nmode: Mach. Dev."),
+                                 (60, "Diamond  40.0 mA medium  since 12:00", " mode: Mach. Dev.")):
+        assert render_text(status, columns) == without[columns].replace(line, line + shown) != without[columns]
+    diamond["history"]["values"][-1] = [40.0, "medium"]
+    assert render_text(status).splitlines()[5].endswith("·▄  mode: Mach. Dev.")  # after the sparkline
+    diamond.update(current=None, power="unknown", since=None)
+    assert "\nDiamond     ? mA unknown mode: Mach. Dev.\n" in render_text(status, 60)

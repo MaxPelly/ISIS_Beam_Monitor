@@ -25,6 +25,13 @@ DIAMOND_FRAMES = (
     '"value":-0.00452341986625,"seconds":1798565999,"nanos":784140609}',
     '{"type":"update","pv":"SR-DI-DCCT-01:SIGNAL","value":-9.143392795999987E-4,"seconds":1798566014,"nanos":780557177}',
 )
+# And for its machine mode, whose timestamp is years old
+DIAMOND_MODE_FRAMES = (
+    '{"type":"update","pv":"CS-CS-MSTAT-01:MODE","readonly":true,"seconds":1798566000,"nanos":121507973}',
+    '{"type":"update","pv":"CS-CS-MSTAT-01:MODE","vtype":"VEnum","labels":["Shutdown","Injection","No Beam",'
+    '"Mach. Dev.","User","Special","BL Startup","Unknown"],"severity":"NONE","value":0,"text":"Shutdown",'
+    '"seconds":631152000,"nanos":0}',
+)
 
 
 async def wait_until(predicate, timeout=2.0):

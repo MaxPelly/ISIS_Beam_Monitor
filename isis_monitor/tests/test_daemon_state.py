@@ -189,6 +189,17 @@ def test_a_feed_going_down_leaves_the_beams_on_others_known_and_sampled(componen
     assert {beam for _, beam, _, _ in state.sample_all_currents()} == state.beam_states.keys() - unknown
 
 
+def test_a_beams_mode_is_unknown_once_its_feed_goes_down_and_is_not_saved():
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND))
+    state.update_health("diamond", "connected")
+    state.beam_modes["Diamond"] = "User"
+    state.update_health("beam", "disconnected")  # another feed
+    assert state.beam_modes == {"Diamond": "User"} and "User" not in json.dumps(state.snapshot())
+    state.update_health("diamond", "disconnected")
+    state.update_health("diamond", "connected")
+    assert state.beam_modes == {}  # until PVWS re-sends it
+
+
 def test_a_beam_whose_feed_has_no_health_is_not_sampled():
     state = DaemonState(beams=(DIAMOND,))
     state.update_beam_state("Diamond", 300.0, "high")
