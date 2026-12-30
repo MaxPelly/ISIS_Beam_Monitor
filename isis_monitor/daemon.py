@@ -127,12 +127,13 @@ def push_session(config, session: aiohttp.ClientSession) -> aiohttp.ClientSessio
 
 def build_channels(config, dummy: bool, session: Optional[aiohttp.ClientSession] = None,
                    push: Optional[aiohttp.ClientSession] = None):
-    """The beam, experiment and MCR channels. Each picks the Teams channel
-    name that downstream flows route on: the beam target's, the instrument's
-    (with `channel = instrument`) or else the NotificationChannel's own.
+    """The beam, experiment, MCR and Diamond channels. Each picks the Teams
+    channel name that downstream flows route on: the beam target's, the
+    instrument's (with `channel = instrument`) or else the
+    NotificationChannel's own. Diamond's never goes to Teams.
 
     Each Teams webhook gets its own notifier; one dummy or push notifier is
-    shared by all three, so the push feed keeps its order. The HTTP
+    shared by all four, so the push feed keeps its order. The HTTP
     notifiers share `session` (the push notifier `push`, if given), which
     the caller closes."""
     own_channel = {i.name for i in config.instruments if i.channel == "instrument"}
@@ -157,6 +158,7 @@ def build_channels(config, dummy: bool, session: Optional[aiohttp.ClientSession]
         channel("Beam Updates", config.beam_teams_url, lambda n: n.beam),
         channel("Experiment Updates", config.experiment_teams_url, experiment_route),
         channel("MCR News", config.news_teams_url),
+        channel("Diamond Updates", ""),
     )
 
 
@@ -233,7 +235,7 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     session = aiohttp.ClientSession()  # for every HTTP notifier
     push = push_session(config, session)  # for the push notifier and status publisher
     channels = build_channels(config, args.dummy, session, push)
-    beam_channel, exp_channel, mcr_channel = channels
+    beam_channel, exp_channel, mcr_channel, diamond_channel = channels
     beam_monitor = BeamMonitor(
         config,
         beam_channel,
@@ -242,6 +244,9 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     )
     beam_monitor.restore_instruments(state.saved_instruments)
     state.instruments = beam_monitor.instrument_views
+    beam_monitors = {"beam": beam_monitor}  # one for each feed
+    if config.diamond_websocket_url:
+        beam_monitors["diamond"] = BeamMonitor(config, diamond_channel, exp_channel, sink=state, feed="diamond")
     mcr_monitor = MCRNewsMonitor(
         config, mcr_channel, args.notify_current, sink=state,
         old_news=None if state.mcr_news == MCR_NEWS_PLACEHOLDER else state.mcr_news,
@@ -256,7 +261,8 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
 
     async def command_handler(name: str) -> dict:
         if name == "force_reconnect_all":
-            return {"beam": beam_monitor.request_reconnect(), "mcr": mcr_monitor.request_reconnect()}
+            return {**{feed: m.request_reconnect() for feed, m in beam_monitors.items()},
+                    "mcr": mcr_monitor.request_reconnect()}
         if name == "shutdown":
             stop_event.set()
             return {"shutdown": "ok"}
@@ -300,7 +306,8 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
         # interval_s is the longest it goes unsent (the heartbeat falls on a check), which the
         # site judges staleness by.
         unsent = math.ceil(StatusPublisher.HEARTBEAT / config.status_interval) * config.status_interval
-        return build_status(state, {name: b.since for name, b in beam_monitor.beams.items()}, unsent)
+        since = {name: b.since for m in beam_monitors.values() for name, b in m.beams.items()}
+        return build_status(state, since, unsent)
 
     # A push site outage goes to Teams as MCR news does, but straight from here: the channel's
     # push notifier would queue it behind the outage.
@@ -317,7 +324,7 @@ async def run_daemon(config, args, stop_event: asyncio.Event) -> bool:
     if not args.dummy and not (config.push_url and news_teams):
         state.push_down_since = None  # nothing to watch, or to tell: an outage announced before is over
 
-    loops = [beam_monitor.run, mcr_monitor.run]  # each run until stop_event
+    loops = [*(m.run for m in beam_monitors.values()), mcr_monitor.run]  # each run until stop_event
     if config.push_url and not args.dummy:
         publisher = StatusPublisher(
             push_url(config), config.push_secret, current_status, config.status_interval, push, config.push_timeout,

@@ -165,6 +165,11 @@ def test_beam_change_builder_facts_and_notes():
     assert beam_change("TS1", **kw(off, time_in_prev_state=timedelta(hours=1, minutes=5))).emoji == "🎉"
 
 
+def test_beam_cards_are_in_the_beams_unit():  # uA unless given, which the tests above check
+    assert beam_change("Diamond", **CHANGE, unit="mA").facts[:2] == [("Current", "150.000 mA"), ("Previous", "20.000 mA")]
+    assert startup_status("Diamond", state="high", beam_val=300.0, time_now=DT, unit="mA").text == "Current: 300.000 mA"
+
+
 def test_run_started_builder_facts():
     n = run_started("PEARL", **kw(STARTED, new_run_name="Run 12346", prev_run_name="Run 12345",
                                   prev_duration=timedelta(hours=2), target=128.0, target_note="auto, from 5 runs"))
@@ -276,6 +281,9 @@ def test_combined_daily_summary_has_a_line_per_beam_and_every_beams_facts():
 
 def test_combined_daily_summary_fits_a_push():
     """The push site cuts a push's text to 300 characters."""
+    # A little data isn't none.
+    for coverage, shown in ((0.3, "<1%"), (0.7, "<1%"), (1.0, "1%")):
+        assert combined_daily_summary({"TS1": kw(DAY, coverage_pct=coverage)}, time_now=DT).text.endswith(f"(data for {shown})")
     worst = kw(DAY, uptime_pct=100.0, trips=1440, coverage_pct=98.0)
     n = combined_daily_summary(dict.fromkeys(("TS1", "TS2", "Muons", "Diamond"), worst), time_now=DT)
     assert len(n.text) <= 300

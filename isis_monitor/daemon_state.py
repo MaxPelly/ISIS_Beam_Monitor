@@ -57,6 +57,8 @@ class DaemonState:
             "beam": "unknown",
             "mcr": "unknown",
         }
+        for beam in self.beams:
+            self.health.setdefault(beam.feed, "unknown")
 
     def update_beam_state(self, beam: str, current: float, power: str) -> None:
         if beam not in self.beam_states:

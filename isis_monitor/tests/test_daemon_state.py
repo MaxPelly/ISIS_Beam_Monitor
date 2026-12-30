@@ -26,6 +26,11 @@ def test_snapshot_is_a_copy_of_what_is_saved():
     assert state.beam_states["TS1"]["current"] == 45.0
 
 
+def test_each_beams_feed_has_a_health():
+    assert "diamond" not in DaemonState().health
+    assert DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND)).health == {**DaemonState().health, "diamond": "unknown"}
+
+
 def test_history_sampling_and_trimming():
     state = DaemonState()
     state.update_health("beam", "connected")

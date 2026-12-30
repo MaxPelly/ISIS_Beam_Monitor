@@ -126,7 +126,7 @@ async def daily_summary_loop(
     stop_event: asyncio.Event,
 ) -> None:
     """At config.summary_time (local time), once a day, send Teams a summary card
-    per target and phones one notification for them all."""
+    per ISIS target and phones one notification for every beam."""
     try:
         last_sent_date = await store.run(_load_last_sent, store)
     except sqlite3.Error:
@@ -172,8 +172,9 @@ async def daily_summary_loop(
                 )
                 for beam, target_summary in summaries.items()
             }
-            for beam, day in days.items():
-                beam_channel.broadcast(daily_summary(beam, time_now=now_utc, **day), teams=True)
+            for beam in state.beams:
+                if beam.feed == "beam":  # Teams gets nothing of Diamond's
+                    beam_channel.broadcast(daily_summary(beam.name, time_now=now_utc, **days[beam.name]), teams=True)
         except Exception:
             logger.exception("Failed to send the daily summary")
 

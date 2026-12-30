@@ -6,12 +6,12 @@ import math
 import socket
 import ssl
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import websockets
 
-from isis_monitor.config import AppConfig, BeamTargetConfig
+from isis_monitor.config import FEED_URL_SETTINGS, AppConfig, BeamTargetConfig
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.instlist import INSTLIST_PV, Instruments, parse_instlist
 from isis_monitor.instrument import InstrumentTracker, PVHandler, on_field
@@ -22,18 +22,27 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_CHECK_INTERVAL = 60.0
 BEAM_MAX_BACKOFF = 300.0  # longest wait between retries of a persistent connection problem
+MAX_CURRENT = 1e6  # a reading this high (in the beam's unit) is junk, and could overflow the daily summary's averages
+NO_READING_AFTER = timedelta(minutes=1)  # connected this long, a beam with no reading yet is warned of
 
 
-def _classify_ws_error(exc: BaseException) -> Tuple[str, str]:
-    """(kind, description) of a failed or lost beam connection. Only
-    "transient" problems are likely to clear by themselves within seconds."""
+class _PrefixedLogger(logging.LoggerAdapter):
+    """Starts each line with the feed's name."""
+    def process(self, msg, kwargs):
+        return f"{self.extra['prefix']}: {msg}", kwargs
+
+
+def _classify_ws_error(exc: BaseException, setting: str = "isis_websocket_url") -> Tuple[str, str]:
+    """(kind, description) of a failed or lost beam connection to the URL in
+    `[DATA] setting`. Only "transient" problems are likely to clear by
+    themselves within seconds."""
     if isinstance(exc, websockets.InvalidStatus):  # the server answered the handshake with an error
         status = exc.response.status_code
         if status >= 500:
             return "transient", f"PVWS server error (HTTP {status})"
-        return "rejected", f"PVWS rejected the connection (HTTP {status}); check [DATA] isis_websocket_url"
+        return "rejected", f"PVWS rejected the connection (HTTP {status}); check [DATA] {setting}"
     if isinstance(exc, websockets.InvalidURI):
-        return "config", f"invalid URL ({exc}); check [DATA] isis_websocket_url"
+        return "config", f"invalid URL ({exc}); check [DATA] {setting}"
     # Both are OSErrors, so they're checked first. EAI_AGAIN is a temporary
     # lookup failure, as a short network outage gives.
     if isinstance(exc, ssl.SSLError):
@@ -44,8 +53,13 @@ def _classify_ws_error(exc: BaseException) -> Tuple[str, str]:
     if isinstance(exc, (websockets.ConnectionClosed, websockets.InvalidMessage, OSError)):  # OSError: incl. TimeoutError
         return "transient", f"connection lost: {str(exc) or repr(exc)}"
     if isinstance(exc, websockets.InvalidHandshake):  # e.g. too many redirects, a bad upgrade
-        return "rejected", f"PVWS handshake failed ({exc}); check [DATA] isis_websocket_url"
+        return "rejected", f"PVWS handshake failed ({exc}); check [DATA] {setting}"
     return "unexpected", f"unexpected error: {exc!r}"
+
+
+def _card_unit(bt: BeamTargetConfig) -> str:
+    """The beam's unit as cards show it: µA has always been "uA" there."""
+    return "uA" if bt.unit == "µA" else bt.unit
 
 
 @dataclass
@@ -82,9 +96,11 @@ class BeamChangeAggregator:
         self,
         beam_channel: NotificationChannel,
         debounce_seconds: float,
+        log=logger,
     ):
         self.beam_channel = beam_channel
         self.debounce_seconds = debounce_seconds
+        self.log = log  # for lines that don't start with the beam's name
         self._pending: Dict[str, _PendingChange] = {}
         self._recent_offs: Dict[str, datetime] = {}
 
@@ -147,8 +163,9 @@ class BeamChangeAggregator:
             time_in_prev_state=pending.started_at - pending.prev_since,
             time_now=pending.started_at,
             trip_note=trip_note,
+            unit=_card_unit(pending.bt),
         )
-        logger.info(f"State Change: {notification.to_summary()}")
+        self.log.info(f"State Change: {notification.to_summary()}")
         self.beam_channel.broadcast(notification)
 
     def pending(self, state_key: str) -> Optional[_PendingChange]:
@@ -164,21 +181,29 @@ class BeamChangeAggregator:
 
 
 class BeamMonitor:
+    """Watches one feed's beams over its PVWS connection and, for ISIS's
+    ("beam"), the instruments."""
     def __init__(
         self,
         config: AppConfig,
         beam_channel: NotificationChannel,
         experiment_channel: NotificationChannel,
         sink: Optional[DaemonState] = None,
+        feed: str = "beam",
     ):
         self.config = config
-        self.data_url = config.isis_websocket_url
+        self.feed = feed
+        self.log = logger if feed == "beam" else _PrefixedLogger(logger, {"prefix": feed.capitalize()})
+        self.data_url = getattr(config, FEED_URL_SETTINGS[feed])
+        self.targets = [bt for bt in config.beams if bt.feed == feed]
         self.beam_channel = beam_channel
         self.sink = sink
-        self.beams: Dict[str, BeamState] = {bt.name: BeamState() for bt in config.beams}
-        self.change_aggregator = BeamChangeAggregator(beam_channel, config.debounce_seconds)
+        self.beams: Dict[str, BeamState] = {bt.name: BeamState() for bt in self.targets}
+        self.change_aggregator = BeamChangeAggregator(beam_channel, config.debounce_seconds, self.log)
         self._force_reconnect = asyncio.Event()
         self._current_ws = None
+        self._connected_at: Optional[datetime] = None  # when the latest connection was made
+        self._no_reading_warned: set = set()
         self._close_task: Optional[asyncio.Task] = None
 
         self.instruments: Dict[str, InstrumentTracker] = {
@@ -187,7 +212,7 @@ class BeamMonitor:
                 finish_warning_minutes=config.finish_warning_minutes,
                 sink=sink, default_target=config.instrument_target,
             )
-            for inst in config.instruments
+            for inst in (config.instruments if feed == "beam" else ())
         }
         self._unlisted_warned: set = set()
         # Start with the PV prefixes and stations last seen, until CS:INSTLIST comes.
@@ -196,11 +221,13 @@ class BeamMonitor:
 
     def _build_routes(self) -> None:
         # Each PV's update handler, in the order they're subscribed to:
-        # CS:INSTLIST, the beams, then each instrument's (see pv_handlers).
-        self.routes: Dict[str, PVHandler] = {INSTLIST_PV: on_field("b64byt", self._handle_instlist)}
+        # CS:INSTLIST (only ISIS has it), the beams, then each instrument's (see pv_handlers).
+        self.routes: Dict[str, PVHandler] = {}
+        if self.feed == "beam":
+            self.routes[INSTLIST_PV] = on_field("b64byt", self._handle_instlist)
         self.routes.update({
             bt.pv: on_field("value", lambda value, now, bt=bt: self._handle_beam_current(bt, value, now))
-            for bt in self.config.beams
+            for bt in self.targets
         })
         for tracker in self.instruments.values():
             self.routes.update(tracker.pv_handlers())
@@ -245,12 +272,13 @@ class BeamMonitor:
     @staticmethod
     def _parse_current(value: Any) -> Optional[float]:
         """The beam current, or None for NaN (PVWS's "no value yet"), None or
-        junk, which must not be read as the beam going off."""
+        junk (including MAX_CURRENT or more), which must not be read as the beam going off. A current can't be
+        negative, only the sensor's noise around 0, so that's 0."""
         try:
             val = float(value)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):  # the last from e.g. a 400-digit integer
             return None
-        return val if math.isfinite(val) else None
+        return max(0.0, val) if math.isfinite(val) and val < MAX_CURRENT else None  # in this order, -0.0 gives 0.0
 
     @staticmethod
     def _get_power_label(beam_uA: float, boundaries: tuple) -> str:
@@ -267,7 +295,7 @@ class BeamMonitor:
         if beam_val is None:
             # No notification either way, but the last reading can't be
             # trusted: "unknown" keeps it out of the history (and uptime).
-            logger.debug(f"Unreadable {bt.name} beam current {raw_val!r}")
+            self.log.debug(f"Unreadable {bt.name} beam current {raw_val!r}")
             if self.sink:
                 self.sink.update_beam_state(bt.name, self.beams[bt.name].current, "unknown")
             return
@@ -281,9 +309,9 @@ class BeamMonitor:
             if prev_state == "":
                 # First reading for this target — always send immediately, never debounced.
                 notification = startup_status(
-                    bt.name, state=new_state, beam_val=beam_val, time_now=time_now,
+                    bt.name, state=new_state, beam_val=beam_val, time_now=time_now, unit=_card_unit(bt),
                 )
-                logger.info(f"Startup: {notification.to_summary()}")
+                self.log.info(f"Startup: {notification.to_summary()}")
                 self.beam_channel.broadcast(notification)
                 beam_state.since = time_now
             else:
@@ -340,7 +368,19 @@ class BeamMonitor:
     async def _collection_check_loop(self) -> None:
         while True:
             await asyncio.sleep(COLLECTION_CHECK_INTERVAL)
-            await self._check_collection_progress(datetime.now(timezone.utc))
+            now = datetime.now(timezone.utc)
+            self._warn_of_missing_readings(now)
+            await self._check_collection_progress(now)
+
+    def _warn_of_missing_readings(self, time_now: datetime) -> None:
+        """Warn once of each beam that has given no reading though connected, e.g. its PV is mistyped."""
+        if self._current_ws is None or time_now - self._connected_at < NO_READING_AFTER:
+            return
+        for bt in self.targets:
+            if not self.beams[bt.name].power and bt.name not in self._no_reading_warned:
+                self._no_reading_warned.add(bt.name)
+                logger.warning(f"{bt.name}: no reading from PV {bt.pv} over a minute after connecting; "
+                               f"check [BEAM:{bt.name}] pv")
 
     def request_reconnect(self) -> Optional[bool]:
         """Whether a reconnect was requested now (False: one already is), or
@@ -355,17 +395,16 @@ class BeamMonitor:
             self._close_task = asyncio.create_task(self._close_ws_quietly(self._current_ws))
         return True
 
-    @staticmethod
-    async def _close_ws_quietly(ws) -> None:
+    async def _close_ws_quietly(self, ws) -> None:
         try:
             await ws.close()
         except Exception as e:
-            logger.warning(f"Error closing WebSocket during reconnect: {e}")
+            self.log.warning(f"Error closing WebSocket during reconnect: {e}")
 
     async def run(self) -> None:
         """Monitor until cancelled."""
         if not self.data_url:
-            logger.warning("No WebSocket URL provided. Beam monitor will not run.")
+            self.log.warning("No WebSocket URL provided. Beam monitor will not run.")
             return
         try:
             await asyncio.gather(self._run_loop(), self._collection_check_loop())
@@ -376,13 +415,13 @@ class BeamMonitor:
 
     def _set_health(self, status: str) -> None:
         if self.sink:
-            self.sink.update_health("beam", status)
+            self.sink.update_health(self.feed, status)
 
     async def _handle_message(self, raw: Any) -> None:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
-            logger.debug("Failed to decode WS message: %s", exc)
+            self.log.debug("Failed to decode WS message: %s", exc)
             return
         if not (isinstance(data, dict) and data.get("type") == "update"):
             return
@@ -390,10 +429,10 @@ class BeamMonitor:
         try:
             await self._handle_update(data)
         except Exception:
-            logger.exception(f"Failed to handle PV update: {data!r:.200}")
+            self.log.exception(f"Failed to handle PV update: {data!r:.200}")
 
     async def _run_loop(self) -> None:
-        logger.info(f"Beam Monitor started. Connecting to {self.data_url}...")
+        self.log.info(f"Beam Monitor started. Connecting to {self.data_url}...")
         interval = self.config.beam_reconnect_interval
 
         backoff = 0.0  # grows while a persistent (not "transient") problem lasts
@@ -407,16 +446,16 @@ class BeamMonitor:
             try:
                 async with websockets.connect(self.data_url) as ws:
                     connected = True
-                    self._current_ws = ws
+                    self._current_ws, self._connected_at = ws, datetime.now(timezone.utc)
                     # A reconnect requested during the handshake is satisfied by
                     # this new connection; left set, it would make later
                     # requests no-ops until the connection next dropped.
                     self._force_reconnect.clear()
                     if failed_attempts:
                         down_for = fmt_duration(datetime.now(timezone.utc) - down_since)
-                        logger.info(f"WebSocket connected after {failed_attempts} failed attempt(s) over {down_for}.")
+                        self.log.info(f"WebSocket connected after {failed_attempts} failed attempt(s) over {down_for}.")
                     else:
-                        logger.info("WebSocket connected.")
+                        self.log.info("WebSocket connected.")
                     backoff, last_kind, failed_attempts, down_since = 0.0, "", 0, None
                     self._set_health("connected")
                     for tracker in self.instruments.values():
@@ -425,7 +464,7 @@ class BeamMonitor:
                     async for raw in ws:
                         await self._handle_message(raw)
             except Exception as exc:
-                kind, detail = _classify_ws_error(exc)
+                kind, detail = _classify_ws_error(exc, FEED_URL_SETTINGS[self.feed])
                 error = exc if kind == "unexpected" else None  # log its traceback
             finally:
                 self._current_ws = None
@@ -445,11 +484,11 @@ class BeamMonitor:
                 self._set_health("disconnected" if kind == "transient" else "error")
                 message = f"WebSocket {detail}; reconnecting in {delay:g}s"
                 if kind == last_kind:
-                    logger.debug(message)
+                    self.log.debug(message)
                 elif kind == "transient":
-                    logger.warning(message)
+                    self.log.warning(message)
                 else:
-                    logger.error(message, exc_info=error)
+                    self.log.error(message, exc_info=error)
                 last_kind = kind
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._force_reconnect.wait(), timeout=delay)
@@ -457,5 +496,5 @@ class BeamMonitor:
                 self._force_reconnect.clear()
                 # The operator may have fixed the problem: start afresh.
                 backoff, last_kind = 0.0, ""
-                logger.info("Beam reconnect requested by operator.")
+                self.log.info("Beam reconnect requested by operator.")
                 self._set_health("reconnecting")

@@ -8,6 +8,7 @@ import pytest
 from isis_monitor.config import (
     _PATH_FIELDS,
     DEFAULT_BEAMS,
+    DIAMOND_BEAM,
     AppConfig,
     BeamTargetConfig,
     ConfigChangedError,
@@ -147,13 +148,17 @@ NOTIF, PEARL = "[NOTIFICATIONS]\n", "[INSTRUMENT:PEARL]\n"
     ("[LOGGING]\nlevel = verbose\n", r"\[LOGGING\] level must be one of DEBUG, INFO, WARNING, ERROR"),
     # A typo must be rejected at load time rather than silently degrading to "unknown" in every run-card fact.
     ("[PVS]\ninstrument_target = TS3\n", "instrument_target must be one of TS1, TS2, Muons"),
+    # Diamond is no instrument's beam, watched or not
+    ("diamond_websocket_url = wss://x\n[PVS]\ninstrument_target = Diamond\n",
+     r"\[PVS\] instrument_target must be one of TS1, TS2, Muons, got 'Diamond'"),
     (f"[DAEMON]\nsocket_path = {'s' * 108}\n", r"\[DAEMON\] socket_path .* is longer than a Unix socket path can be"),
     # [BEAM:*] sections
     ("[BEAM:TS1]\nboundaries = 0, a, 2\n", r"\[BEAM:TS1\] boundaries could not convert"),
     ("[BEAM:TS1]\nboundaries = 0.0, 50.0\n", "exactly 3"),
     ("[BEAM:TS1]\nboundaries = 0, 60, 50\n", "in increasing order"),
     ("[BEAM:TS1]\nboundaries = 0, 50, inf\n", "must be finite"),
-    ("[BEAM:TS3]\npv = X\n", r"\[BEAM:TS3\] must name a beam target: TS1, TS2, Muons"),
+    ("[BEAM:TS3]\npv = X\n", r"\[BEAM:TS3\] must name a beam target: TS1, TS2, Muons, Diamond"),
+    ("[BEAM:Diamond]\nboundaries = 200, 100, 1\n", r"\[BEAM:Diamond\] boundaries must be .* in increasing order"),
     ("[BEAM:Muon]\n[BEAM:muons]\n", "Beam target Muons is configured more than once"),
     ("[BEAM:TS2]\npv = AC:TS1:BEAM:CURR\n", r"\[BEAM:TS2\] PV AC:TS1:BEAM:CURR is already used by the TS1 beam"),
     ("[INSTRUMENT:WISH]\n[INSTRUMENT:WISH]\n", "Could not parse"),  # duplicate section
@@ -178,6 +183,8 @@ NOTIF, PEARL = "[NOTIFICATIONS]\n", "[INSTRUMENT:PEARL]\n"
     (PEARL + "notify_counts = auto, lots\n", r"\[INSTRUMENT:PEARL\] notify_counts"),
     (PEARL + "notify_counts = auto, 0\n", "must be a positive number"),
     (PEARL + "notify_counts = 5\nbeam_target = Muon2\n", "beam_target must be one of"),
+    ("diamond_websocket_url = wss://x\n" + PEARL + "notify_counts = 5\nbeam_target = diamond\n",
+     r"\[INSTRUMENT:PEARL\] beam_target must be one of TS1, TS2, Muons, got 'Diamond'"),
     (PEARL + "notify_counts = 5\nchannel = teams\n",
      r"\[INSTRUMENT:PEARL\] channel must be one of experiment, instrument"),
     (PEARL + "notify_counts = 5\n[INSTRUMENT:pearl]\nnotify_counts = 5\n", "defined more than once"),
@@ -237,6 +244,20 @@ def test_beam_sections_override_the_defaults(tmp_path):
         BeamTargetConfig("Muons", "X:MU", DEFAULT_BEAMS[2].boundaries),
     )
     assert f"{tmp_path / 'config.ini'}: ignoring unknown setting(s): [BEAM:Muon] colour" in config.warnings
+
+
+@pytest.mark.parametrize("url", ["", "wss://diamond"])
+@pytest.mark.parametrize("section, diamond", [
+    ("", DIAMOND_BEAM),
+    ("[BEAM:diamond]\npv = X:D\nboundaries = 5, 50, 250\n",
+     replace(DIAMOND_BEAM, pv="X:D", boundaries=(5.0, 50.0, 250.0))),
+])
+def test_diamonds_beam_is_watched_only_with_its_url(tmp_path, url, section, diamond):
+    config = load_config(_write(tmp_path, f"isis_websocket_url = wss://x\ndiamond_websocket_url = {url}\n{section}"))
+    assert config.diamond_websocket_url == url
+    assert DIAMOND_BEAM.boundaries == (1.0, 100.0, 240.0)
+    assert config.beams == (*DEFAULT_BEAMS, *([diamond] if url else []))
+    assert config.warnings == []
 
 
 def test_instrument_sections(tmp_path):

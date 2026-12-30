@@ -17,6 +17,14 @@ from isis_monitor.ipc import IPCServer
 from isis_monitor.notifiers import NotificationChannel
 
 SECRET = b"s" * 32  # shared with the push site
+# What Diamond's PVWS sent for its beam during a shutdown: no value at first, then the sensor's noise around 0
+DIAMOND_FRAMES = (
+    '{"type":"update","pv":"SR-DI-DCCT-01:SIGNAL","readonly":true,"seconds":1798566000,"nanos":121507973}',
+    '{"type":"update","pv":"SR-DI-DCCT-01:SIGNAL","vtype":"VDouble","units":"mA","description":null,"precision":4,'
+    '"min":0.0,"max":300.0,"warn_low":"NaN","warn_high":"NaN","alarm_low":"NaN","alarm_high":"NaN","severity":"NONE",'
+    '"value":-0.00452341986625,"seconds":1798565999,"nanos":784140609}',
+    '{"type":"update","pv":"SR-DI-DCCT-01:SIGNAL","value":-9.143392795999987E-4,"seconds":1798566014,"nanos":780557177}',
+)
 
 
 async def wait_until(predicate, timeout=2.0):
