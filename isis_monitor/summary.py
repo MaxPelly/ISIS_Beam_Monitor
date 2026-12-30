@@ -181,7 +181,8 @@ async def daily_summary_loop(
         # Phones get one notification for all the beams, even if Teams' cards failed.
         try:
             if days:
-                beam_channel.broadcast(combined_daily_summary(days, time_now=now_utc), teams=False)
+                diamond_days = {beam.name: days.pop(beam.name) for beam in state.beams if beam.feed == "diamond"}
+                beam_channel.broadcast(combined_daily_summary(days, diamond_days, time_now=now_utc), teams=False)
         except Exception:
             logger.exception("Failed to send the daily summary to phones")
 

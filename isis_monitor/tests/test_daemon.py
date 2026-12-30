@@ -26,6 +26,7 @@ from isis_monitor.runs import RunInfo
 from isis_monitor.storage import SQLiteStateStore
 from isis_monitor.tests.helpers import (
     DIAMOND_FRAMES,
+    DIAMOND_MODE_FRAMES,
     SECRET,
     FakePVWS,
     app_config,
@@ -511,7 +512,7 @@ TS1 = DEFAULT_BEAMS[0]
 
 
 async def test_diamond_is_in_the_status_and_reconnects_with_isis(tmp_path):
-    async with two_feeds(tmp_path, [reading(TS1, 150.0)], DIAMOND_FRAMES) as (isis_ws, diamond_ws, site, config):
+    async with two_feeds(tmp_path, [reading(TS1, 150.0)], DIAMOND_MODE_FRAMES + DIAMOND_FRAMES) as (isis_ws, diamond_ws, site, config):
         async with running_daemon(config, LIVE_ARGS):
             await wait_until(lambda: len(site.pushed) == 2)  # both beams' first readings
             status = await get_status(config)
@@ -521,6 +522,7 @@ async def test_diamond_is_in_the_status_and_reconnects_with_isis(tmp_path):
         ("TS1", "µA"), ("TS2", "µA"), ("Muons", "µA"), ("Diamond", "mA")]
     assert [(b["power"], b["current"], b["since"] is None) for b in status["beams"]] == [
         ("high", 150.0, False), ("unknown", None, True), ("unknown", None, True), ("off", 0.0, False)]
+    assert [b["mode"] for b in status["beams"]] == [None, None, None, "Shutdown"]
     assert (status["health"]["beam"], status["health"]["diamond"]) == ("connected", "connected")
     assert set(reply["result"]) == {"beam", "diamond", "mcr"}
     assert reply["result"]["beam"] is reply["result"]["diamond"] is True

@@ -351,11 +351,24 @@ def daily_summary(
     )
 
 
-def combined_daily_summary(days: Dict[str, dict], *, time_now: datetime) -> Notification:
+def _good_day(days: Dict[str, dict]) -> bool:
+    return all(day["uptime_pct"] >= 90 for day in days.values())
+
+
+def combined_daily_summary(
+    days: Dict[str, dict], diamond_days: Optional[Dict[str, dict]] = None, *, time_now: datetime,
+) -> Notification:
     """Every beam's daily summary in one notification, for phones. `days[beam]`
-    holds daily_summary()'s arguments. It has no sparklines, which would wrap on a phone."""
+    holds daily_summary()'s arguments for each of ISIS's beams, and `diamond_days`
+    those for Diamond's, if it's watched. It has no sparklines, which would wrap on a phone.
+
+    `severity` is one colour, so it's ISIS's. With Diamond, the text starts with
+    a line giving each facility's, as emoji: a phone shows the text plain."""
     lines, facts = [], []
-    for beam, day in days.items():
+    if diamond_days:
+        lines.append("  ".join(f"{'🟢' if _good_day(of) else '⚪'} {facility}"
+                               for facility, of in (("ISIS", days), ("Diamond", diamond_days))))
+    for beam, day in {**days, **(diamond_days or {})}.items():
         trips, coverage_pct, runs = day["trips"], day["coverage_pct"], day["instrument_runs"]
         if coverage_pct == 0:
             lines.append(f"{beam}: no data")
@@ -371,7 +384,7 @@ def combined_daily_summary(days: Dict[str, dict], *, time_now: datetime) -> Noti
     return Notification(
         title="Daily beam summary",
         text="\n".join(lines),
-        severity=Severity.GOOD if all(day["uptime_pct"] >= 90 for day in days.values()) else Severity.INFO,
+        severity=Severity.GOOD if _good_day(days) else Severity.INFO,
         emoji="📊",
         facts=facts,
         timestamp=time_now,

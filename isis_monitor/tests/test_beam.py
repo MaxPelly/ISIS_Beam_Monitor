@@ -20,6 +20,7 @@ from isis_monitor.config import DEFAULT_BEAMS, DIAMOND_BEAM, AppConfig, Instrume
 from isis_monitor.daemon_state import DaemonState
 from isis_monitor.tests.helpers import (
     DIAMOND_FRAMES,
+    DIAMOND_MODE_FRAMES,
     FakePVWS,
     fake_channel,
     running,
@@ -541,7 +542,7 @@ async def test_diamonds_monitor_reads_only_its_beam(mock_config, mock_channels, 
             async with running(diamond):
                 await wait_until(lambda: len(seen) == len(DIAMOND_FRAMES))
                 assert (state.health["diamond"], state.health["beam"]) == ("connected", "unknown")
-    assert server.subscriptions == [{"type": "subscribe", "pvs": [DIAMOND_BEAM.pv]}]
+    assert server.subscriptions == [{"type": "subscribe", "pvs": [DIAMOND_BEAM.mode_pv, DIAMOND_BEAM.pv]}]
     assert DIAMOND_BEAM.pv not in isis.routes and TS1_PV in isis.routes
     assert (list(isis.beams), list(diamond.beams)) == (["TS1", "TS2", "Muons"], ["Diamond"])
     assert isis.instruments and not diamond.instruments
@@ -552,6 +553,33 @@ async def test_diamonds_monitor_reads_only_its_beam(mock_config, mock_channels, 
     assert (card.title, card.text) == ("Monitor online: Diamond is off", "Current: 0.000 mA")
     lines = [r.getMessage() for r in caplog.records if r.name == "isis_monitor.beam"]
     assert lines and all(line.startswith("Diamond: ") for line in lines)
+
+
+async def test_diamonds_mode_is_kept_for_the_status_only(mock_config, mock_channels):
+    beam_channel, exp_channel = mock_channels
+    state = DaemonState(beams=(*DEFAULT_BEAMS, DIAMOND_BEAM))
+    isis, diamond = with_diamond(mock_config, mock_channels, sink=state)
+    assert DIAMOND_BEAM.mode_pv not in isis.routes and "" not in isis.routes
+    first, shutdown = map(json.loads, DIAMOND_MODE_FRAMES)
+    await diamond._handle_update(first)  # without a text, so it says nothing
+    assert state.beam_modes == {}
+    await diamond._handle_update(shutdown)
+    assert state.beam_modes == {"Diamond": "Shutdown"}
+    await diamond._handle_update(first)
+    assert state.beam_modes == {"Diamond": "Shutdown"}
+    for text, mode in (("\x1b[31mUser\n", "[31mUser"), ("", ""), ("User", "User"), ("\x00", ""), ("User", "User"),
+                       (None, ""), ("User", "User"), (4, "")):
+        await diamond._handle_update({**shutdown, "text": text})
+        assert state.beam_modes == {"Diamond": mode}
+    await diamond._handle_update(shutdown)
+    await diamond._handle_update({"type": "update", "pv": DIAMOND_BEAM.mode_pv, "severity": "MINOR"})
+    assert state.beam_modes == {"Diamond": "Shutdown"}
+    # The PV disconnects
+    await diamond._handle_update({"type": "update", "pv": DIAMOND_BEAM.mode_pv, "value": "NaN", "severity": "INVALID"})
+    assert state.beam_modes == {"Diamond": ""}
+    assert state.beam_states["Diamond"]["power"] == "unknown"  # a mode isn't a reading
+    assert not beam_channel.broadcast.called and not exp_channel.broadcast.called
+    await with_diamond(mock_config, mock_channels)[1]._handle_update(shutdown)  # with nowhere to keep it
 
 
 async def test_trips_at_isis_and_diamond_are_not_linked(mock_config, mock_channels, caplog):

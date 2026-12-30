@@ -33,6 +33,8 @@ class DaemonState:
         self.beam_states: Dict[str, Dict[str, object]] = {
             beam.name: {"current": 0.0, "power": "unknown"} for beam in self.beams
         }
+        # The mode of each beam's machine, e.g. "User", where there is one. Not saved: PVWS re-sends it on connecting.
+        self.beam_modes: Dict[str, str] = {}
         self.history: Dict[str, Deque[Tuple[datetime, float, str]]] = {
             # Bounded by trim_history_before(), which the daemon calls every sample_interval
             beam.name: deque() for beam in self.beams
@@ -112,6 +114,7 @@ class DaemonState:
             for beam in self.beams:
                 if beam.feed == component:
                     self.update_beam_state(beam.name, float(self.beam_states[beam.name]["current"]), "unknown")
+                    self.beam_modes.pop(beam.name, None)
 
     def record_run_completed(self, instrument: str, ts: datetime, run_number: str, uah: float) -> None:
         """Record a completed run and the µA·h it collected (ignored for an unknown instrument)."""

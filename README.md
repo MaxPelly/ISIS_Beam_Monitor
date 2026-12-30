@@ -197,6 +197,11 @@ opts in to them on the push site, which offers the topic once it has received on
 "Monitor online" one comes with the first reading. It has a connection of its own, so
 losing it doesn't affect ISIS's beams.
 
+The status also shows the mode Diamond's machine is in, e.g. "User" or "Shutdown", which
+changes no notification. The daily summary then starts with a colour for each facility, e.g.
+"🟢 ISIS  ⚪ Diamond": 🟢 if each of its beams was up at least 90% of the time, ⚪ if not or
+if there's no data. The entry's border in the push site's feed goes by ISIS's beams alone.
+
 To stop watching it, blank the URL and restart. Do that before going back to an older push site.
 Before going back to monitor 2.3.0 or older, remove any `[BEAM:Diamond]` section too, as it
 won't start with one.

@@ -279,13 +279,28 @@ def test_combined_daily_summary_has_a_line_per_beam_and_every_beams_facts():
     assert n.severity == Severity.INFO  # not every beam had 90% uptime
 
 
+@pytest.mark.parametrize("isis, diamond, key, severity", [
+    ((95, 90), 0, "🟢 ISIS  ⚪ Diamond", Severity.GOOD),  # Diamond's shutdown doesn't grey ISIS's day
+    ((95, 89), 99, "⚪ ISIS  🟢 Diamond", Severity.INFO),
+    ((95, 90), 90, "🟢 ISIS  🟢 Diamond", Severity.GOOD),
+])
+def test_combined_daily_summary_starts_with_each_facilitys_colour(isis, diamond, key, severity):
+    ts1, ts2, dls = (NO_DATA if pct == 0 else kw(DAY, uptime_pct=pct) for pct in (*isis, diamond))
+    n = combined_daily_summary({"TS1": ts1, "TS2": ts2}, {"Diamond": dls}, time_now=DT)
+    plain = combined_daily_summary({"TS1": ts1, "TS2": ts2, "Diamond": dls}, time_now=DT)
+    assert n.text == f"{key}\n{plain.text}" and "ISIS" not in plain.text
+    assert (n.severity, n.facts) == (severity, plain.facts)
+    alone = combined_daily_summary({"TS1": ts1, "TS2": ts2}, {}, time_now=DT)  # Diamond isn't watched
+    assert alone == combined_daily_summary({"TS1": ts1, "TS2": ts2}, time_now=DT)
+
+
 def test_combined_daily_summary_fits_a_push():
     """The push site cuts a push's text to 300 characters."""
     # A little data isn't none.
     for coverage, shown in ((0.3, "<1%"), (0.7, "<1%"), (1.0, "1%")):
         assert combined_daily_summary({"TS1": kw(DAY, coverage_pct=coverage)}, time_now=DT).text.endswith(f"(data for {shown})")
     worst = kw(DAY, uptime_pct=100.0, trips=1440, coverage_pct=98.0)
-    n = combined_daily_summary(dict.fromkeys(("TS1", "TS2", "Muons", "Diamond"), worst), time_now=DT)
+    n = combined_daily_summary(dict.fromkeys(("TS1", "TS2", "Muons"), worst), {"Diamond": worst}, time_now=DT)
     assert len(n.text) <= 300
 
 
